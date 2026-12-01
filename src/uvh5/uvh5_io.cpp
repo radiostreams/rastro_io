@@ -100,7 +100,7 @@ void ecef_to_geodetic(double x, double y, double z, double& latitude_degrees, do
   // Bowring's iteration converges in a handful of steps for terrestrial sites.
   double latitude = std::atan2(z, p * (1.0 - k_wgs84_e2));
   double prime_vertical = k_wgs84_a;
-  for (int iteration = 0; iteration < 8; ++iteration) {
+  for (std::int32_t iteration = 0; iteration < 8; ++iteration) {
     const double sin_latitude = std::sin(latitude);
     prime_vertical = k_wgs84_a / std::sqrt(1.0 - k_wgs84_e2 * sin_latitude * sin_latitude);
     const double altitude = p / std::cos(latitude) - prime_vertical;

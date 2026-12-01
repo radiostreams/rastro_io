@@ -1,7 +1,6 @@
 #include "posix_io.hpp"
 
 #include <cerrno>
-#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -54,7 +53,7 @@ void advance_iovec(std::vector<iovec>& vec, std::size_t consumed) {
   std::size_t index = 0;
   while (index < vec.size() && consumed >= vec[index].iov_len) {
     consumed -= vec[index].iov_len;
-    ++index;
+    index = index + 1;
   }
   if (index > 0) {
     vec.erase(vec.begin(), vec.begin() + static_cast<std::ptrdiff_t>(index));

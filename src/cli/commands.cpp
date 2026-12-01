@@ -282,7 +282,7 @@ int run_convert(const std::vector<std::string>& args) {
                 << "' (expected none, zlib or lzf)\n";
       return 1;
     }
-    const unsigned level = result["compression-level"].as<unsigned>();
+    const std::uint32_t level = static_cast<std::uint32_t>(result["compression-level"].as<unsigned>());
     if (level < 1 || level > 9) {
       std::cerr << "error: --compression-level must be between 1 and 9\n";
       return 1;

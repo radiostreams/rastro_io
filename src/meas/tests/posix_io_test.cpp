@@ -12,12 +12,12 @@
 
 namespace {
 
-int g_failures = 0;
+std::int32_t g_failures = 0;
 
 void check(bool condition, const std::string& message) {
   if (!condition) {
     std::cerr << "FAIL: " << message << "\n";
-    ++g_failures;
+    g_failures = g_failures + 1;
   }
 }
 
@@ -120,7 +120,7 @@ int main() {
     test_missing_file(root);
   } catch (const std::exception& error) {
     std::cerr << "FAIL: unexpected exception: " << error.what() << "\n";
-    ++g_failures;
+    g_failures = g_failures + 1;
   }
 
   std::filesystem::remove_all(root);

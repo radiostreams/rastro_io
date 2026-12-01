@@ -2,6 +2,7 @@
 
 #include "meas/measurement_set.hpp"
 
+#include <bitset>
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -36,7 +37,11 @@ private:
   std::size_t m_rows_written = 0;
   std::size_t m_num_channels = 0;
   std::size_t m_num_correlations = 0;
-  bool m_created = false;
+  /// State bits for the writer's streaming logic.
+  static constexpr std::size_t k_created = 0;
+  static constexpr std::size_t k_weight_mode_decided = 1;
+  static constexpr std::size_t k_write_spectral_weights = 2;
+  std::bitset<3> m_state;
 
   /// Whether the per-channel `WEIGHT_SPECTRUM` column must be materialised.
   ///
@@ -49,8 +54,6 @@ private:
   /// or none at all), and writing the compact scalar column when possible
   /// avoids materialising a full spectrum that would otherwise dwarf the
   /// visibilities.
-  bool m_weight_mode_decided = false;
-  bool m_write_spectral_weights = true;
 };
 
 } // namespace rastro

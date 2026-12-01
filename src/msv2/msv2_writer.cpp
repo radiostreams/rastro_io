@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <filesystem>
 #include <map>
 #include <stdexcept>
@@ -107,7 +106,8 @@ template <class E> casacore::Array<typename E::value_type> xtensor_to_casacore(c
     }
     storage[target] = data.data()[source];
     for (std::size_t d = rank; d-- > 0;) {
-      if (++index[d] < data.shape()[d]) {
+      index[d] = index[d] + 1;
+      if (index[d] < data.shape()[d]) {
         break;
       }
       index[d] = 0;
@@ -441,7 +441,9 @@ struct Msv2Writer::Impl {
   std::unique_ptr<casacore::MeasurementSet> ms;
 };
 
-Msv2Writer::Msv2Writer(std::string path) : m_path(std::move(path)), m_impl(new Impl()) {}
+Msv2Writer::Msv2Writer(std::string path) : m_path(std::move(path)), m_impl(new Impl()) {
+  m_state.set(k_write_spectral_weights);
+}
 
 Msv2Writer::~Msv2Writer() = default;
 
@@ -580,11 +582,11 @@ void Msv2Writer::create(const MeasurementSetMetadata& metadata, const Visibility
   fill_sources(ms, metadata);
   fill_processor(ms, metadata);
 
-  m_created = true;
+  m_state.set(k_created);
 }
 
 void Msv2Writer::write_tile(const VisibilityTile& tile) {
-  if (!m_created) {
+  if (!m_state.test(k_created)) {
     throw std::logic_error("Msv2Writer: write_tile called before create");
   }
   const std::size_t num_times = tile.data.shape()[0];
@@ -602,10 +604,10 @@ void Msv2Writer::write_tile(const VisibilityTile& tile) {
   // later tile unexpectedly turns out spectral after we committed to the
   // scalar form, fail loudly rather than silently dropping the information.
   if (tile.weight.size() == tile.data.size()) {
-    if (!m_weight_mode_decided) {
-      m_write_spectral_weights = has_spectral_weights(tile);
-      m_weight_mode_decided = true;
-    } else if (!m_write_spectral_weights && has_spectral_weights(tile)) {
+    if (!m_state.test(k_weight_mode_decided)) {
+      m_state.set(k_write_spectral_weights, has_spectral_weights(tile));
+      m_state.set(k_weight_mode_decided);
+    } else if (!m_state.test(k_write_spectral_weights) && has_spectral_weights(tile)) {
       throw std::runtime_error("Msv2Writer: mixed scalar and spectral weights are not supported");
     }
   }
@@ -680,7 +682,7 @@ void Msv2Writer::write_tile(const VisibilityTile& tile) {
       if (tile.flag.size() == tile.data.size()) {
         columns.flag().put(row, cell_2d(tile.flag, t, b, m_num_channels, m_num_correlations));
       }
-      if (m_write_spectral_weights && tile.weight.size() == tile.data.size()) {
+      if (m_state.test(k_write_spectral_weights) && tile.weight.size() == tile.data.size()) {
         columns.weightSpectrum().put(row, cell_2d(tile.weight, t, b, m_num_channels, m_num_correlations));
       }
       if (has_values(tile.uvw)) {
@@ -745,7 +747,7 @@ void Msv2Writer::write_tile(const VisibilityTile& tile) {
 
 void Msv2Writer::finalize() {
   if (m_impl->ms) {
-    if (m_weight_mode_decided && !m_write_spectral_weights) {
+    if (m_state.test(k_weight_mode_decided) && !m_state.test(k_write_spectral_weights)) {
       // Nothing was ever written to the spectral columns, so drop them. The
       // resulting MeasurementSet then has exactly the compact scalar weight
       // layout that consumers such as wsclean expect for such data.

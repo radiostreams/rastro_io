@@ -116,7 +116,7 @@ std::uint32_t crc32c(std::span<const std::byte> data) {
     std::array<std::uint32_t, 256> values{};
     for (std::uint32_t i = 0; i < 256; ++i) {
       std::uint32_t value = i;
-      for (int bit = 0; bit < 8; ++bit) {
+      for (std::int32_t bit = 0; bit < 8; ++bit) {
         value = (value & 1U) ? (0x82F63B78U ^ (value >> 1)) : (value >> 1);
       }
       values[i] = value;
@@ -135,13 +135,13 @@ std::uint32_t crc32c(std::span<const std::byte> data) {
 // Compression codecs
 // ---------------------------------------------------------------------------
 
-int blosc_shuffle_from_json(const nlohmann::json& configuration) {
+std::int32_t blosc_shuffle_from_json(const nlohmann::json& configuration) {
   if (!configuration.contains("shuffle")) {
     return BLOSC_SHUFFLE;
   }
   const nlohmann::json& value = configuration.at("shuffle");
   if (value.is_number()) {
-    return value.get<int>();
+    return value.get<std::int32_t>();
   }
   const std::string_view name = value.get<std::string_view>();
   if (name == "noshuffle" || name == "NOSHUFFLE") {
@@ -175,14 +175,14 @@ std::vector<std::byte> blosc_decompress_bytes(std::span<const std::byte> payload
 std::vector<std::byte> blosc_compress_bytes(std::span<const std::byte> raw, const nlohmann::json& configuration,
                                             std::size_t typesize) {
   ensure_blosc_initialized();
-  const int clevel = configuration.value("clevel", 5);
-  const int shuffle = blosc_shuffle_from_json(configuration);
+  const std::int32_t clevel = configuration.value("clevel", 5);
+  const std::int32_t shuffle = blosc_shuffle_from_json(configuration);
   const std::string cname = configuration.value("cname", std::string("lz4"));
   const std::size_t blocksize = configuration.value("blocksize", std::size_t{0});
 
   std::vector<std::byte> output(raw.size() + BLOSC_MAX_OVERHEAD);
-  const int result = blosc_compress_ctx(clevel, shuffle, typesize, raw.size(), raw.data(), output.data(), output.size(),
-                                        cname.c_str(), blocksize, 1);
+  const int result = blosc_compress_ctx(static_cast<int>(clevel), static_cast<int>(shuffle), typesize, raw.size(),
+                                        raw.data(), output.data(), output.size(), cname.c_str(), blocksize, 1);
   if (result <= 0) {
     throw std::runtime_error("zarr: Blosc compression failed");
   }
@@ -203,9 +203,10 @@ std::vector<std::byte> zstd_decompress_bytes(std::span<const std::byte> payload)
   return output;
 }
 
-std::vector<std::byte> zstd_compress_bytes(std::span<const std::byte> raw, int level) {
+std::vector<std::byte> zstd_compress_bytes(std::span<const std::byte> raw, std::int32_t level) {
   std::vector<std::byte> output(ZSTD_compressBound(raw.size()));
-  const std::size_t result = ZSTD_compress(output.data(), output.size(), raw.data(), raw.size(), level);
+  const std::size_t result =
+      ZSTD_compress(output.data(), output.size(), raw.data(), raw.size(), static_cast<int>(level));
   if (ZSTD_isError(result)) {
     throw std::runtime_error(std::string("zarr: Zstandard compression failed: ") + ZSTD_getErrorName(result));
   }
@@ -238,10 +239,10 @@ std::vector<std::byte> inflate_bytes(std::span<const std::byte> payload) {
   return output;
 }
 
-std::vector<std::byte> deflate_bytes(std::span<const std::byte> raw, int level, bool gzip_wrapper) {
+std::vector<std::byte> deflate_bytes(std::span<const std::byte> raw, std::int32_t level, bool gzip_wrapper) {
   z_stream stream{};
   const int window_bits = gzip_wrapper ? (15 + 16) : 15;
-  if (deflateInit2(&stream, level, Z_DEFLATED, window_bits, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+  if (deflateInit2(&stream, static_cast<int>(level), Z_DEFLATED, window_bits, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
     throw std::runtime_error("zarr: deflateInit2 failed");
   }
   stream.next_in = reinterpret_cast<Bytef*>(const_cast<std::byte*>(raw.data()));
@@ -385,7 +386,8 @@ ZarrDtype parse_v2_dtype(const std::string& text, std::endian& endianness, std::
   if (position >= text.size()) {
     return ZarrDtype::Unknown;
   }
-  const char kind = text[position++];
+  const char kind = text[position];
+  position = position + 1;
   std::string digits = text.substr(position);
   const std::size_t bracket = digits.find('[');
   if (bracket != std::string::npos) {
@@ -484,7 +486,7 @@ void parse_v3_codecs(const nlohmann::json& array, ZarrArrayInfo& info) {
       info.codec = ZarrCodec::Lz4;
       info.codec_configuration = configuration;
     } else if (name == "crc32c") {
-      info.crc32c = true;
+      info.flags.set(ZarrArrayInfo::k_crc32c);
     } else if (name == "vlen-utf8" || name == "vlen_utf8" || name == "vlen-bytes") {
       // Variable-length string serializer. The data type (`string` /
       // `vlen-utf8`) determines the chunk layout, so there is nothing to
@@ -561,7 +563,7 @@ ZarrArrayInfo parse_v2_array(std::string_view path, const nlohmann::json& array)
   info.chunks = json_sizes(array.at("chunks"));
   validate_chunks(path, info.chunks);
   info.fill_value = array.value("fill_value", nlohmann::json(nullptr));
-  info.fortran_order = array.value("order", std::string("C")) == "F";
+  info.flags.set(ZarrArrayInfo::k_fortran_order, array.value("order", std::string("C")) == "F");
   info.dimension_separator = array.value("dimension_separator", std::string(".")) == "/" ? '/' : '.';
 
   const nlohmann::json& dtype = array.at("dtype");
@@ -692,7 +694,8 @@ void copy_c_box(T* out, const std::vector<std::size_t>& out_strides, const T* ch
     }
     std::size_t d = 0;
     for (; d + 1 < rank; ++d) {
-      if (++index[d] < end[d]) {
+      index[d] = index[d] + 1;
+      if (index[d] < end[d]) {
         break;
       }
       index[d] = begin[d];
@@ -724,7 +727,8 @@ std::vector<std::byte> fortran_to_c(std::span<const std::byte> buffer, const std
     }
     std::memcpy(output.data() + c_offset * element_bytes, buffer.data() + f_offset * element_bytes, element_bytes);
     for (std::size_t d = extent.size(); d-- > 0;) {
-      if (++index[d] < extent[d]) {
+      index[d] = index[d] + 1;
+      if (index[d] < extent[d]) {
         break;
       }
       index[d] = 0;
@@ -787,7 +791,7 @@ void utf8_to_utf32le(const std::string& text, std::span<std::byte> element) {
       code = lead & 0x07;
       length = 4;
     } else {
-      ++i;
+      i = i + 1;
       continue;
     }
     bool valid = true;
@@ -800,12 +804,12 @@ void utf8_to_utf32le(const std::string& text, std::span<std::byte> element) {
       code = (code << 6) | (continuation & 0x3F);
     }
     if (!valid) {
-      ++i;
+      i = i + 1;
       continue;
     }
     i += length;
     std::memcpy(element.data() + written * sizeof(std::uint32_t), &code, sizeof(code));
-    ++written;
+    written = written + 1;
   }
 }
 
@@ -965,7 +969,7 @@ std::string zarr_chunk_key(const ZarrArrayInfo& info, const std::vector<std::siz
 
 std::vector<std::byte> zarr_decompress(const ZarrArrayInfo& info, std::span<const std::byte> compressed) {
   std::span<const std::byte> payload = compressed;
-  if (info.crc32c) {
+  if (info.flags.test(ZarrArrayInfo::k_crc32c)) {
     if (payload.size() < sizeof(std::uint32_t)) {
       throw std::runtime_error("zarr: crc32c payload too short");
     }
@@ -982,7 +986,7 @@ std::vector<std::byte> zarr_decompress(const ZarrArrayInfo& info, std::span<cons
 
 std::vector<std::byte> zarr_compress(const ZarrArrayInfo& info, std::span<const std::byte> raw) {
   std::vector<std::byte> payload = codec_encode(info, raw, std::max<std::size_t>(info.element_bytes, 1));
-  if (info.crc32c) {
+  if (info.flags.test(ZarrArrayInfo::k_crc32c)) {
     const std::uint32_t checksum = crc32c(payload);
     const auto* bytes = reinterpret_cast<const std::byte*>(&checksum);
     payload.insert(payload.end(), bytes, bytes + sizeof(checksum));
@@ -1158,7 +1162,7 @@ xt::xarray<T> zarr_read(const ZarrStore& store, const ZarrArrayInfo& info, const
           swap_scalar_endianness(value);
         }
       }
-      if (info.fortran_order) {
+      if (info.flags.test(ZarrArrayInfo::k_fortran_order)) {
         raw = fortran_to_c(raw, stored, sizeof(T));
       }
 
@@ -1169,7 +1173,8 @@ xt::xarray<T> zarr_read(const ZarrStore& store, const ZarrArrayInfo& info, const
 
     std::size_t d = 0;
     for (; d < rank; ++d) {
-      if (++chunk_index[d] < chunk_end[d]) {
+      chunk_index[d] = chunk_index[d] + 1;
+      if (chunk_index[d] < chunk_end[d]) {
         break;
       }
       chunk_index[d] = chunk_begin[d];
@@ -1333,7 +1338,7 @@ void ZarrWriter::create_array(const ZarrArrayInfo& info) {
     }
     json["codecs"].push_back({{"name", name}, {"configuration", info.codec_configuration}});
   }
-  if (info.crc32c) {
+  if (info.flags.test(ZarrArrayInfo::k_crc32c)) {
     json["codecs"].push_back({{"name", "crc32c"}});
   }
   if (!info.dimension_names.empty()) {
@@ -1400,7 +1405,8 @@ template <class T> void ZarrWriter::write_array(const ZarrArrayInfo& info, const
 
     std::size_t d = 0;
     for (; d < rank; ++d) {
-      if (++index[d] < chunk_count[d]) {
+      index[d] = index[d] + 1;
+      if (index[d] < chunk_count[d]) {
         break;
       }
       index[d] = 0;
@@ -1495,7 +1501,8 @@ void ZarrWriter::write_region(const ZarrArrayInfo& info, const std::vector<std::
         }
         std::size_t d = 0;
         for (; d + 1 < rank; ++d) {
-          if (++index[d] < end[d]) {
+          index[d] = index[d] + 1;
+          if (index[d] < end[d]) {
             break;
           }
           index[d] = begin[d];
@@ -1515,7 +1522,8 @@ void ZarrWriter::write_region(const ZarrArrayInfo& info, const std::vector<std::
 
     std::size_t d = 0;
     for (; d < rank; ++d) {
-      if (++chunk_index[d] < chunk_end[d]) {
+      chunk_index[d] = chunk_index[d] + 1;
+      if (chunk_index[d] < chunk_end[d]) {
         break;
       }
       chunk_index[d] = chunk_begin[d];

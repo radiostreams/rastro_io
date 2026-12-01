@@ -29,3 +29,9 @@ add_executable(rastro_uvh5_roundtrip_test tests/uvh5_roundtrip_test.cpp)
 target_link_libraries(rastro_uvh5_roundtrip_test PRIVATE rastro_uvh5)
 target_compile_options(rastro_uvh5_roundtrip_test PRIVATE ${RASTRO_COMMON_FLAGS})
 add_test(NAME rastro_uvh5_roundtrip COMMAND rastro_uvh5_roundtrip_test)
+
+## On-disk compatibility test against Stelline's uvh5c99/h5dsc99 conventions.
+add_executable(rastro_uvh5_stelline_compat_test tests/uvh5_stelline_compat_test.cpp)
+target_link_libraries(rastro_uvh5_stelline_compat_test PRIVATE rastro_uvh5)
+target_compile_options(rastro_uvh5_stelline_compat_test PRIVATE ${RASTRO_COMMON_FLAGS})
+add_test(NAME rastro_uvh5_stelline_compat COMMAND rastro_uvh5_stelline_compat_test)

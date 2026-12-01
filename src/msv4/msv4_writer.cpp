@@ -1,10 +1,10 @@
 #include "msv4_writer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <stdexcept>
@@ -27,7 +27,7 @@ std::size_t utf32_width(const std::vector<std::string>& values) {
     std::size_t count = 0;
     for (const unsigned char byte : value) {
       if ((byte & 0xC0) != 0x80) {
-        ++count;
+        count = count + 1;
       }
     }
     codepoints = std::max(codepoints, count);
@@ -98,9 +98,9 @@ std::string creation_timestamp() {
   const std::time_t now = std::time(nullptr);
   std::tm utc{};
   gmtime_r(&now, &utc);
-  char buffer[32] = {};
-  std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &utc);
-  return buffer;
+  std::array<char, 32> buffer{};
+  std::strftime(buffer.data(), buffer.size(), "%Y-%m-%dT%H:%M:%SZ", &utc);
+  return buffer.data();
 }
 
 /// Turn an arbitrary metadata name into a safe single path component.
@@ -266,14 +266,14 @@ void Msv4Writer::create(const MeasurementSetMetadata& metadata, const Visibility
 
   // ---- Data variables ---------------------------------------------------
   const std::size_t bchunk =
-      baseline_chunk(layout.num_baselines, layout.num_channels, layout.num_correlations, sizeof(complex_t));
+      baseline_chunk(layout.num_baselines, layout.num_channels, layout.num_correlations, sizeof(ComplexSample));
   const std::vector<std::size_t> data_shape = {layout.num_times, layout.num_baselines, layout.num_channels,
                                                layout.num_correlations};
   const std::vector<std::size_t> data_chunks = {1, bchunk, layout.num_channels, layout.num_correlations};
   const std::vector<std::string> data_dims = {"time", "baseline_id", "frequency", "polarization"};
 
   m_visibility =
-      numeric_array(m_partition + "/VISIBILITY", data_shape, data_chunks, ZarrDtype::Complex64, sizeof(complex_t),
+      numeric_array(m_partition + "/VISIBILITY", data_shape, data_chunks, ZarrDtype::Complex64, sizeof(ComplexSample),
                     data_dims, {{"type", "quanta"}, {"units", "Jy"}}, nlohmann::json::array({0.0, 0.0}));
   m_writer.create_array(m_visibility);
 

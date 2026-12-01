@@ -152,7 +152,7 @@ bool is_msv4_processing_set(const std::string& path) {
   try {
     ProcessingSet ps(path);
     return !ps.partitions().empty();
-  } catch (...) {
+  } catch (const std::exception&) {
     return false;
   }
 }

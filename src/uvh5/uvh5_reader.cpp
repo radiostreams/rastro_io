@@ -3,6 +3,7 @@
 #include "uvh5_io.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -32,17 +33,30 @@ template <class T> std::vector<T> read_array(const HighFive::DataSet& dataset) {
 std::vector<std::string> read_strings(const HighFive::DataSet& dataset) {
   const HighFive::DataType type = dataset.getDataType();
   if (type.isVariableStr()) {
+    // A scalar variable-length string has no dimensions and must not be read
+    // through the array accessor.
+    if (dataset.getDimensions().empty()) {
+      return {dataset.read<std::string>()};
+    }
     return dataset.read<std::vector<std::string>>();
   }
   const std::size_t width = type.getSize();
   const std::size_t count = dataset.getElementCount();
   std::vector<char> buffer(count * width, '\0');
-  if (count > 0) {
+  if (count > 0 && width > 0) {
     dataset.read_raw(buffer.data(), type);
   }
   std::vector<std::string> values(count);
   for (std::size_t i = 0; i < count; ++i) {
-    values[i] = std::string(buffer.data() + static_cast<std::ptrdiff_t>(i * width));
+    // h5dsc99/uvh5c99 store fixed-length strings as exactly `strlen` bytes,
+    // without a null terminator; bound the scan by the element width so the
+    // read can never run past the buffer.
+    const char* entry = buffer.data() + static_cast<std::ptrdiff_t>(i * width);
+    std::size_t length = 0;
+    while (length < width && entry[length] != '\0') {
+      length = length + 1;
+    }
+    values[i] = std::string(entry, length);
   }
   return values;
 }
@@ -135,10 +149,12 @@ struct Uvh5Reader::Impl {
   std::vector<std::size_t> row_of_cell;
   std::vector<std::size_t> cell_of_row;
 
-  bool has_flags = false;
-  bool has_uvw = false;
-  bool has_time = false;
-  bool has_integration = false;
+  /// Presence bits for the optional `/Data` and `/Header` datasets.
+  static constexpr std::size_t k_has_flags = 0;
+  static constexpr std::size_t k_has_uvw = 1;
+  static constexpr std::size_t k_has_time = 2;
+  static constexpr std::size_t k_has_integration = 3;
+  std::bitset<4> present;
 
   explicit Impl(const std::string& path) : file(path, HighFive::File::ReadOnly) {}
 };
@@ -371,23 +387,23 @@ Uvh5Reader::Uvh5Reader(const std::string& path) : m_impl(std::make_unique<Impl>(
 
   const HighFive::Group data = file.getGroup("Data");
   m_impl->visdata = data.getDataSet("visdata");
-  m_impl->has_flags = data.exist("flags");
-  if (m_impl->has_flags) {
+  m_impl->present.set(Impl::k_has_flags, data.exist("flags"));
+  if (m_impl->present.test(Impl::k_has_flags)) {
     m_impl->flags = data.getDataSet("flags");
   }
   if (data.exist("nsamples")) {
     m_impl->nsamples = data.getDataSet("nsamples");
   }
-  m_impl->has_uvw = header.exist("uvw_array");
-  if (m_impl->has_uvw) {
+  m_impl->present.set(Impl::k_has_uvw, header.exist("uvw_array"));
+  if (m_impl->present.test(Impl::k_has_uvw)) {
     m_impl->uvw = header.getDataSet("uvw_array");
   }
-  m_impl->has_time = header.exist("time_array");
-  if (m_impl->has_time) {
+  m_impl->present.set(Impl::k_has_time, header.exist("time_array"));
+  if (m_impl->present.test(Impl::k_has_time)) {
     m_impl->time = header.getDataSet("time_array");
   }
-  m_impl->has_integration = header.exist("integration_time");
-  if (m_impl->has_integration) {
+  m_impl->present.set(Impl::k_has_integration, header.exist("integration_time"));
+  if (m_impl->present.test(Impl::k_has_integration)) {
     m_impl->integration_time = header.getDataSet("integration_time");
   }
 }
@@ -411,10 +427,10 @@ VisibilityTile Uvh5Reader::read_tile(std::size_t time_start, std::size_t baselin
   tile.time_centroid = xt::xarray<double>::from_shape({num_times, num_baselines});
   tile.scan_number = xt::xarray<std::int32_t>::from_shape({num_times, num_baselines});
   tile.field_id = xt::xarray<std::int32_t>::from_shape({num_times, num_baselines});
-  tile.data = xt::xarray<complex_t>::from_shape({num_times, num_baselines, channels, correlations});
+  tile.data = xt::xarray<ComplexSample>::from_shape({num_times, num_baselines, channels, correlations});
   tile.flag = xt::xarray<bool>::from_shape({num_times, num_baselines, channels, correlations});
   tile.weight = xt::xarray<float>::from_shape({num_times, num_baselines, channels, correlations});
-  std::fill(tile.data.begin(), tile.data.end(), complex_t(0.0F, 0.0F));
+  std::fill(tile.data.begin(), tile.data.end(), ComplexSample(0.0F, 0.0F));
   std::fill(tile.flag.begin(), tile.flag.end(), true);
   std::fill(tile.weight.begin(), tile.weight.end(), 0.0F);
   std::fill(tile.exposure.begin(), tile.exposure.end(), 0.0);
@@ -450,8 +466,8 @@ VisibilityTile Uvh5Reader::read_tile(std::size_t time_start, std::size_t baselin
     const std::vector<std::size_t> offset = {row, 0, 0};
     const std::vector<std::size_t> count = {length, channels, correlations};
 
-    std::vector<complex_t> data(length * cell_size);
-    impl.visdata.select(offset, count).read_raw(data.data(), HighFive::create_datatype<complex_t>());
+    std::vector<ComplexSample> data(length * cell_size);
+    impl.visdata.select(offset, count).read_raw(data.data(), HighFive::create_datatype<ComplexSample>());
     for (std::size_t i = 0; i < length; ++i) {
       const std::size_t t = cells[first + i].first;
       const std::size_t b = cells[first + i].second;
@@ -460,7 +476,7 @@ VisibilityTile Uvh5Reader::read_tile(std::size_t time_start, std::size_t baselin
                 tile.data.begin() + static_cast<std::ptrdiff_t>(((t * num_baselines) + b) * cell_size));
     }
 
-    if (impl.has_flags) {
+    if (impl.present.test(Impl::k_has_flags)) {
       std::vector<std::int8_t> flags(length * cell_size);
       impl.flags.select(offset, count).read_raw(flags.data(), HighFive::create_datatype<bool>());
       for (std::size_t i = 0; i < length; ++i) {
@@ -482,7 +498,7 @@ VisibilityTile Uvh5Reader::read_tile(std::size_t time_start, std::size_t baselin
         }
       }
     }
-    if (impl.has_uvw) {
+    if (impl.present.test(Impl::k_has_uvw)) {
       std::vector<double> uvw(length * 3);
       impl.uvw.select({row, 0}, {length, 3}).read_raw(uvw.data(), HighFive::create_datatype<double>());
       for (std::size_t i = 0; i < length; ++i) {
@@ -493,7 +509,7 @@ VisibilityTile Uvh5Reader::read_tile(std::size_t time_start, std::size_t baselin
         }
       }
     }
-    if (impl.has_time) {
+    if (impl.present.test(Impl::k_has_time)) {
       std::vector<double> times(length);
       impl.time.select({row}, {length}).read_raw(times.data(), HighFive::create_datatype<double>());
       for (std::size_t i = 0; i < length; ++i) {
@@ -503,7 +519,7 @@ VisibilityTile Uvh5Reader::read_tile(std::size_t time_start, std::size_t baselin
         tile.time_centroid(t, b) = tile.time(t, b);
       }
     }
-    if (impl.has_integration) {
+    if (impl.present.test(Impl::k_has_integration)) {
       std::vector<double> intervals(length);
       impl.integration_time.select({row}, {length}).read_raw(intervals.data(), HighFive::create_datatype<double>());
       for (std::size_t i = 0; i < length; ++i) {
@@ -523,7 +539,7 @@ VisibilityTile Uvh5Reader::read_tile(std::size_t time_start, std::size_t baselin
     while (i < rows.size()) {
       std::size_t j = i;
       while (j + 1 < rows.size() && rows[j + 1] == rows[j] + 1) {
-        ++j;
+        j = j + 1;
       }
       read_run(rows[i], i, j - i + 1);
       i = j + 1;

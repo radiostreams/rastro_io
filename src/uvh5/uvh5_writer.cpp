@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -43,6 +44,31 @@ private:
   }
 };
 
+/// HDF5 datatype for a variable-length ASCII string.
+///
+/// UVH5 requires every scalar string to be fixed-length, but the UVH5 C
+/// library used by Stelline (`uvh5c99`/`h5dsc99`) reads the 1-D `antenna_names`
+/// array through `H5DSread_all` into a `char**`, which only works when the
+/// dataset uses HDF5 variable-length strings. Keeping the scalars fixed-length
+/// is required by `H5DSread_string`, so the two string types are kept apart.
+class VariableAsciiStringType : public HighFive::DataType {
+public:
+  VariableAsciiStringType() : HighFive::DataType(make_type()) {}
+
+private:
+  static hid_t make_type() {
+    hid_t type = H5Tcopy(H5T_C_S1);
+    if (type < 0) {
+      throw std::runtime_error("uvh5: H5Tcopy failed");
+    }
+    if (H5Tset_size(type, H5T_VARIABLE) < 0 || H5Tset_cset(type, H5T_CSET_ASCII) < 0) {
+      H5Tclose(type);
+      throw std::runtime_error("uvh5: failed to configure variable-length ASCII string datatype");
+    }
+    return type;
+  }
+};
+
 /// Custom LZF filter applied to a dataset creation property list.
 struct LzfFilter {
   void apply(hid_t plist) const {
@@ -66,23 +92,22 @@ void write_string(HighFive::Group& group, const std::string& name, const std::st
   dataset.write_raw(buffer.data(), type);
 }
 
-void write_strings(HighFive::Group& group, const std::string& name, const std::vector<std::string>& values) {
+/// Write a 1-D array of variable-length ASCII strings.
+///
+/// This is the on-disk representation `uvh5c99` expects for `antenna_names`.
+void write_variable_strings(HighFive::Group& group, const std::string& name, const std::vector<std::string>& values) {
   if (values.empty()) {
     return;
   }
-  std::size_t width = 1;
-  for (const std::string& value : values) {
-    width = std::max(width, value.size() + 1);
-  }
-  const FixedStringType type(width);
+  const VariableAsciiStringType type;
   HighFive::DataSet dataset =
       group.createDataSet(name, HighFive::DataSpace(std::vector<std::size_t>{values.size()}), type);
 
-  std::vector<char> buffer(values.size() * width, '\0');
+  std::vector<const char*> pointers(values.size());
   for (std::size_t i = 0; i < values.size(); ++i) {
-    std::copy(values[i].begin(), values[i].end(), buffer.begin() + static_cast<std::ptrdiff_t>(i * width));
+    pointers[i] = values[i].c_str();
   }
-  dataset.write_raw(buffer.data(), type);
+  dataset.write_raw(pointers.data(), type);
 }
 
 /// Chunk shape for the `(blt, freq, pol)` data arrays.
@@ -102,7 +127,7 @@ HighFive::DataSetCreateProps make_props(const std::vector<hsize_t>& chunks, cons
   props.add(HighFive::Chunking(chunks));
   if (options.compression == Uvh5Compression::Deflate) {
     props.add(HighFive::Shuffle());
-    props.add(HighFive::Deflate(options.deflate_level));
+    props.add(HighFive::Deflate(static_cast<unsigned>(options.deflate_level)));
   } else if (options.compression == Uvh5Compression::Lzf) {
     props.add(LzfFilter{});
   }
@@ -112,25 +137,23 @@ HighFive::DataSetCreateProps make_props(const std::vector<hsize_t>& chunks, cons
 /// Write one contiguous block of rows into a dataset.
 template <class T>
 void write_block(HighFive::DataSet& dataset, const std::vector<std::size_t>& offset,
-                 const std::vector<std::size_t>& count, const T* data) {
-  if (count.empty() || count[0] == 0) {
+                 const std::vector<std::size_t>& count, std::span<const T> data) {
+  if (count.empty() || count[0] == 0 || data.empty()) {
     return;
   }
-  dataset.select(offset, count).write_raw(data, HighFive::create_datatype<T>());
+  dataset.select(offset, count).write_raw(data.data(), HighFive::create_datatype<T>());
 }
 
 /// Write one contiguous block of flags as the h5py-compatible bool enum.
-/// A null `flags` pointer writes an all-false block.
+/// An empty `flags` span writes an all-false block.
 void write_flag_block(HighFive::DataSet& dataset, const std::vector<std::size_t>& offset,
-                      const std::vector<std::size_t>& count, const bool* flags, std::size_t elements) {
+                      const std::vector<std::size_t>& count, std::span<const bool> flags, std::size_t elements) {
   if (count.empty() || count[0] == 0) {
     return;
   }
   std::vector<std::int8_t> buffer(elements, 0);
-  if (flags != nullptr) {
-    for (std::size_t i = 0; i < elements; ++i) {
-      buffer[i] = flags[i] ? 1 : 0;
-    }
+  for (std::size_t i = 0; i < flags.size() && i < elements; ++i) {
+    buffer[i] = flags[i] ? 1 : 0;
   }
   dataset.select(offset, count).write_raw(buffer.data(), HighFive::create_datatype<bool>());
 }
@@ -205,6 +228,20 @@ void Uvh5Writer::create(const MeasurementSetMetadata& metadata, const Visibility
   const std::size_t num_blts = m_impl->num_blts;
   const std::size_t num_antennas = metadata.antennas.name.size();
 
+  // Number of phase centres. It must cover every catalog id referenced by the
+  // `phase_center_id_array`, because readers index the catalog by that id.
+  std::size_t num_fields = std::max<std::size_t>(1, metadata.fields.name.size());
+  if (has_values(metadata.fields.phase_direction)) {
+    num_fields = std::max(num_fields, metadata.fields.phase_direction.shape()[0]);
+  }
+  if (has_values(layout.field_id)) {
+    for (const std::int32_t id : layout.field_id) {
+      if (id >= 0) {
+        num_fields = std::max(num_fields, static_cast<std::size_t>(id) + 1);
+      }
+    }
+  }
+
   HighFive::File& file = m_impl->file;
   HighFive::Group header = file.createGroup("Header");
   HighFive::Group data = file.createGroup("Data");
@@ -249,6 +286,7 @@ void Uvh5Writer::create(const MeasurementSetMetadata& metadata, const Visibility
   header.createDataSet("Nfreqs", static_cast<std::int32_t>(m_impl->num_channels));
   header.createDataSet("Npols", static_cast<std::int32_t>(m_impl->num_correlations));
   header.createDataSet("Ntimes", static_cast<std::int32_t>(num_times));
+  header.createDataSet("Nphase", static_cast<std::int32_t>(num_fields));
   header.createDataSet("flex_spw", false);
 
   // ---- Antennas ---------------------------------------------------------
@@ -278,7 +316,7 @@ void Uvh5Writer::create(const MeasurementSetMetadata& metadata, const Visibility
           create_array<double>(header, "antenna_diameters", std::vector<std::size_t>{num_antennas});
       write_array(diameter_dataset, diameters);
     }
-    write_strings(header, "antenna_names", metadata.antennas.name);
+    write_variable_strings(header, "antenna_names", metadata.antennas.name);
   }
 
   // ---- Frequency / polarisation ----------------------------------------
@@ -327,7 +365,7 @@ void Uvh5Writer::create(const MeasurementSetMetadata& metadata, const Visibility
         const std::size_t blt = t * num_baselines + b;
         ant_1[blt] = layout.baseline_antenna1.size() > b ? layout.baseline_antenna1(b) : 0;
         ant_2[blt] = layout.baseline_antenna2.size() > b ? layout.baseline_antenna2(b) : 0;
-        phase_center[blt] = field;
+        phase_center[blt] = field >= 0 ? field : 0;
       }
     }
     HighFive::DataSet ant1_dataset =
@@ -372,21 +410,23 @@ void Uvh5Writer::create(const MeasurementSetMetadata& metadata, const Visibility
   }
 
   // ---- Phase-centre catalog --------------------------------------------
+  //
+  // UVH5 v1.1 stores one subgroup per catalog id and every reader indexes that
+  // list by `phase_center_id_array`. `uvh5c99` additionally reads `cat_epoch`
+  // for every entry and `cat_pm_ra`/`cat_pm_dec` for sidereal entries, so these
+  // datasets are always written even when their value is a constant.
   {
-    const std::size_t field_count =
-        std::max<std::size_t>(1, std::max(metadata.fields.name.size(), has_values(metadata.fields.phase_direction)
-                                                                           ? metadata.fields.phase_direction.shape()[0]
-                                                                           : static_cast<std::size_t>(0)));
+    const std::string frame = metadata.fields.direction_frame.empty() ? "icrs" : metadata.fields.direction_frame;
+    const bool is_driftscan = frame == "altaz" || frame == "ALTAZ";
     HighFive::Group catalog = header.createGroup("phase_center_catalog");
-    for (std::size_t f = 0; f < field_count; ++f) {
+    for (std::size_t f = 0; f < num_fields; ++f) {
       HighFive::Group entry = catalog.createGroup(std::to_string(f));
       const std::string name = f < metadata.fields.name.size() && !metadata.fields.name[f].empty()
                                    ? metadata.fields.name[f]
                                    : "field_" + std::to_string(f);
       write_string(entry, "cat_name", name);
-      write_string(entry, "cat_type", "sidereal");
-      write_string(entry, "cat_frame",
-                   metadata.fields.direction_frame.empty() ? "icrs" : metadata.fields.direction_frame);
+      write_string(entry, "cat_type", is_driftscan ? "driftscan" : "sidereal");
+      write_string(entry, "cat_frame", frame);
       double ra = 0.0;
       double dec = 0.0;
       if (has_values(metadata.fields.phase_direction) && f < metadata.fields.phase_direction.shape()[0]) {
@@ -395,6 +435,11 @@ void Uvh5Writer::create(const MeasurementSetMetadata& metadata, const Visibility
       }
       entry.createDataSet("cat_lon", ra);
       entry.createDataSet("cat_lat", dec);
+      entry.createDataSet("cat_epoch", is_driftscan ? 0.0 : 2000.0);
+      if (!is_driftscan) {
+        entry.createDataSet("cat_pm_ra", 0.0);
+        entry.createDataSet("cat_pm_dec", 0.0);
+      }
     }
   }
 
@@ -437,12 +482,12 @@ void Uvh5Writer::create(const MeasurementSetMetadata& metadata, const Visibility
 
   // ---- Data group -------------------------------------------------------
   const std::vector<hsize_t> chunks = data_chunks(num_blts, m_impl->num_channels, m_impl->num_correlations,
-                                                  sizeof(complex_t), m_impl->options.chunk_blts);
+                                                  sizeof(ComplexSample), m_impl->options.chunk_blts);
   const HighFive::DataSetCreateProps props = make_props(chunks, m_impl->options);
 
   const HighFive::DataSpace data_space(
       std::vector<std::size_t>{num_blts, m_impl->num_channels, m_impl->num_correlations});
-  m_impl->visdata = data.createDataSet<complex_t>("visdata", data_space, props);
+  m_impl->visdata = data.createDataSet<ComplexSample>("visdata", data_space, props);
   m_impl->flags = data.createDataSet<bool>("flags", data_space, props);
   m_impl->nsamples = data.createDataSet<float>("nsamples", data_space, props);
 
@@ -471,25 +516,30 @@ void Uvh5Writer::write_tile(const VisibilityTile& tile) {
     const std::vector<std::size_t> count = {tile_baselines, num_channels, num_correlations};
     const std::size_t elements = tile_baselines * num_channels * num_correlations;
 
-    write_block<complex_t>(m_impl->visdata, offset, count, tile.data.data() + t * elements);
+    write_block<ComplexSample>(m_impl->visdata, offset, count,
+                               std::span<const ComplexSample>(tile.data.data() + t * elements, elements));
 
     if (tile.flag.size() == tile.data.size()) {
-      write_flag_block(m_impl->flags, offset, count, tile.flag.data() + t * elements, elements);
+      write_flag_block(m_impl->flags, offset, count, std::span<const bool>(tile.flag.data() + t * elements, elements),
+                       elements);
     } else {
-      write_flag_block(m_impl->flags, offset, count, nullptr, elements);
+      write_flag_block(m_impl->flags, offset, count, std::span<const bool>(), elements);
     }
 
     if (tile.weight.size() == tile.data.size()) {
-      write_block<float>(m_impl->nsamples, offset, count, tile.weight.data() + t * elements);
+      write_block<float>(m_impl->nsamples, offset, count,
+                         std::span<const float>(tile.weight.data() + t * elements, elements));
     } else {
       const std::vector<float> unit_weights(elements, 1.0F);
-      write_block<float>(m_impl->nsamples, offset, count, unit_weights.data());
+      write_block<float>(m_impl->nsamples, offset, count,
+                         std::span<const float>(unit_weights.data(), unit_weights.size()));
     }
 
     if (has_values(tile.uvw)) {
       const std::vector<std::size_t> uvw_offset = {row, 0};
       const std::vector<std::size_t> uvw_count = {tile_baselines, 3};
-      write_block<double>(m_impl->uvw, uvw_offset, uvw_count, tile.uvw.data() + t * tile_baselines * 3);
+      write_block<double>(m_impl->uvw, uvw_offset, uvw_count,
+                          std::span<const double>(tile.uvw.data() + t * tile_baselines * 3, tile_baselines * 3));
     }
 
     if (has_values(tile.time)) {
@@ -501,19 +551,19 @@ void Uvh5Writer::write_tile(const VisibilityTile& tile) {
       }
       const std::vector<std::size_t> time_offset = {row};
       const std::vector<std::size_t> time_count = {tile_baselines};
-      write_block<double>(m_impl->time, time_offset, time_count, julian.data());
+      write_block<double>(m_impl->time, time_offset, time_count, std::span<const double>(julian.data(), julian.size()));
     }
 
     if (has_values(tile.interval)) {
       const std::vector<std::size_t> interval_offset = {row};
       const std::vector<std::size_t> interval_count = {tile_baselines};
       write_block<double>(m_impl->integration_time, interval_offset, interval_count,
-                          tile.interval.data() + t * tile_baselines);
+                          std::span<const double>(tile.interval.data() + t * tile_baselines, tile_baselines));
     } else if (has_values(tile.exposure)) {
       const std::vector<std::size_t> exposure_offset = {row};
       const std::vector<std::size_t> exposure_count = {tile_baselines};
       write_block<double>(m_impl->integration_time, exposure_offset, exposure_count,
-                          tile.exposure.data() + t * tile_baselines);
+                          std::span<const double>(tile.exposure.data() + t * tile_baselines, tile_baselines));
     }
   }
 }

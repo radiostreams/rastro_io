@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+#include <highfive/highfive.hpp>
+
 #include "meas/measurement_set.hpp"
 #include "uvh5/measurement_set.hpp"
 #include "uvh5/uvh5_reader.hpp"
@@ -20,16 +22,16 @@
 
 namespace {
 
-int g_failures = 0;
+std::int32_t g_failures = 0;
 
 void check(bool condition, const std::string& message) {
   if (!condition) {
     std::cerr << "FAIL: " << message << "\n";
-    ++g_failures;
+    g_failures = g_failures + 1;
   }
 }
 
-using rastro::complex_t;
+using rastro::ComplexSample;
 
 rastro::MeasurementSetMetadata make_metadata() {
   rastro::MeasurementSetMetadata metadata;
@@ -79,8 +81,8 @@ rastro::VisibilityLayout make_layout() {
   return layout;
 }
 
-complex_t sample(std::size_t t, std::size_t b, std::size_t c, std::size_t p) {
-  return complex_t(static_cast<float>(t * 1000 + b * 100 + c * 10 + p), static_cast<float>(t + b + c + p) * 0.5F);
+ComplexSample sample(std::size_t t, std::size_t b, std::size_t c, std::size_t p) {
+  return ComplexSample(static_cast<float>(t * 1000 + b * 100 + c * 10 + p), static_cast<float>(t + b + c + p) * 0.5F);
 }
 
 void write_synthetic(rastro::Uvh5Writer& writer, const rastro::VisibilityLayout& layout) {
@@ -96,7 +98,7 @@ void write_synthetic(rastro::Uvh5Writer& writer, const rastro::VisibilityLayout&
     tile.exposure = xt::xarray<double>::from_shape({nt, nb});
     tile.interval = xt::xarray<double>::from_shape({nt, nb});
     tile.time_centroid = xt::xarray<double>::from_shape({nt, nb});
-    tile.data = xt::xarray<complex_t>::from_shape({nt, nb, layout.num_channels, layout.num_correlations});
+    tile.data = xt::xarray<ComplexSample>::from_shape({nt, nb, layout.num_channels, layout.num_correlations});
     tile.flag = xt::xarray<bool>::from_shape({nt, nb, layout.num_channels, layout.num_correlations});
     tile.weight = xt::xarray<float>::from_shape({nt, nb, layout.num_channels, layout.num_correlations});
     for (std::size_t b = 0; b < nb; ++b) {
@@ -120,6 +122,22 @@ void write_synthetic(rastro::Uvh5Writer& writer, const rastro::VisibilityLayout&
   writer.finalize();
 }
 
+/// Check the on-disk structure that the Stelline `uvh5c99` reader requires.
+void verify_structure(const std::filesystem::path& path) {
+  const HighFive::File file(path.string(), HighFive::File::ReadOnly);
+  const HighFive::Group header = file.getGroup("Header");
+  check(header.exist("Nphase"), "Nphase written");
+  check(header.getDataSet("antenna_names").getDataType().isVariableStr(), "antenna_names is variable-length");
+
+  const HighFive::Group catalog = header.getGroup("phase_center_catalog").getGroup("0");
+  check(catalog.exist("cat_epoch"), "cat_epoch written");
+  check(catalog.exist("cat_pm_ra"), "cat_pm_ra written");
+  check(catalog.exist("cat_pm_dec"), "cat_pm_dec written");
+
+  const HighFive::DataSet flags = file.getGroup("Data").getDataSet("flags");
+  check(flags.getDataType().getClass() == HighFive::DataTypeClass::Enum, "flags is an HDF5 enum");
+}
+
 void verify(const std::filesystem::path& path, const rastro::VisibilityLayout& layout) {
   rastro::Uvh5Reader reader(path.string());
   check(reader.layout().num_times == layout.num_times, "time count");
@@ -139,7 +157,7 @@ void verify(const std::filesystem::path& path, const rastro::VisibilityLayout& l
       check(std::abs(tile.uvw(0, b, 1) - static_cast<double>(b)) < 1.0e-9, "uvw round-trip");
       for (std::size_t c = 0; c < layout.num_channels; ++c) {
         for (std::size_t p = 0; p < layout.num_correlations; ++p) {
-          const complex_t expected = sample(t, b, c, p);
+          const ComplexSample expected = sample(t, b, c, p);
           check(std::abs(tile.data(0, b, c, p) - expected) < 1.0e-3F, "visibility round-trip");
           check(tile.flag(0, b, c, p) == (((t + b + c + p) % 2) == 0), "flag round-trip");
           check(std::abs(tile.weight(0, b, c, p) - (static_cast<float>(t + b + c + p) + 0.75F)) < 1.0e-3F,
@@ -173,12 +191,13 @@ int main() {
       }
       check(std::filesystem::exists(path), name + " created");
       check(rastro::is_uvh5_measurement_set(path.string()), name + " detected as UVH5");
+      verify_structure(path);
       verify(path, layout);
       std::filesystem::remove(path);
     }
   } catch (const std::exception& error) {
     std::cerr << "FAIL: unexpected exception: " << error.what() << "\n";
-    ++g_failures;
+    g_failures = g_failures + 1;
   }
 
   if (g_failures == 0) {

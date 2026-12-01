@@ -3,13 +3,14 @@
 #include "meas/measurement_set.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 
 namespace rastro {
 
 /// HDF5 filter applied to the `/Data` datasets of a UVH5 file.
-enum class Uvh5Compression {
+enum class Uvh5Compression : std::uint8_t {
   /// No compression (chunking is still used so tiles can be written).
   None,
   /// zlib/deflate (`H5Z_FILTER_DEFLATE`), always available in HDF5.
@@ -23,7 +24,7 @@ struct Uvh5WriterOptions {
   /// Filter applied to `visdata`, `flags` and `nsamples`.
   Uvh5Compression compression = Uvh5Compression::Deflate;
   /// zlib compression level (1..9); ignored by the other filters.
-  unsigned deflate_level = 4;
+  std::uint32_t deflate_level = 4;
   /// Number of baseline-times per HDF5 chunk; `0` selects an automatic size
   /// targeting roughly 64 MiB per chunk.
   std::size_t chunk_blts = 0;

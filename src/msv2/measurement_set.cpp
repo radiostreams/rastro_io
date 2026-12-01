@@ -261,7 +261,7 @@ bool is_msv2_measurement_set(const std::string& path) {
     const casacore::MeasurementSet ms(path);
     // The root table of a MeasurementSet carries the MS_VERSION keyword.
     return ms.keywordSet().isDefined("MS_VERSION");
-  } catch (...) {
+  } catch (const std::exception&) {
     return false;
   }
 }

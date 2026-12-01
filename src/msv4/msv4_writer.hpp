@@ -3,6 +3,7 @@
 #include "meas/measurement_set.hpp"
 #include "msv4/zarr_io.hpp"
 
+#include <cstdint>
 #include <string>
 
 namespace rastro {
@@ -14,7 +15,7 @@ namespace rastro {
 /// The MSv4 specification documents `fixed_length_utf32`, but UTF-8 is the
 /// default here because it is far more compact for the short, mostly-ASCII
 /// labels these arrays hold.
-enum class Msv4StringEncoding {
+enum class Msv4StringEncoding : std::uint8_t {
   /// Registered `string` data type with the `vlen-utf8` codec (default).
   Utf8,
   /// `fixed_length_utf32` extension data type, as documented by the MSv4 spec.

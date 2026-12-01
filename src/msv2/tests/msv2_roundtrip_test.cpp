@@ -24,16 +24,16 @@
 
 namespace {
 
-int g_failures = 0;
+std::int32_t g_failures = 0;
 
 void check(bool condition, const std::string& message) {
   if (!condition) {
     std::cerr << "FAIL: " << message << "\n";
-    ++g_failures;
+    g_failures = g_failures + 1;
   }
 }
 
-using rastro::complex_t;
+using rastro::ComplexSample;
 
 rastro::MeasurementSetMetadata make_metadata() {
   rastro::MeasurementSetMetadata metadata;
@@ -76,8 +76,8 @@ rastro::VisibilityLayout make_layout() {
   return layout;
 }
 
-complex_t sample(std::size_t t, std::size_t b, std::size_t c, std::size_t p) {
-  return complex_t(static_cast<float>(t * 1000 + b * 100 + c * 10 + p), static_cast<float>(t + b + c + p) * 0.5F);
+ComplexSample sample(std::size_t t, std::size_t b, std::size_t c, std::size_t p) {
+  return ComplexSample(static_cast<float>(t * 1000 + b * 100 + c * 10 + p), static_cast<float>(t + b + c + p) * 0.5F);
 }
 
 /// True when the weights vary with the channel, i.e. a genuine
@@ -100,7 +100,7 @@ void write_synthetic(rastro::Msv2Writer& writer, const rastro::VisibilityLayout&
     tile.exposure = xt::xarray<double>::from_shape({nt, nb});
     tile.interval = xt::xarray<double>::from_shape({nt, nb});
     tile.time_centroid = xt::xarray<double>::from_shape({nt, nb});
-    tile.data = xt::xarray<complex_t>::from_shape({nt, nb, layout.num_channels, layout.num_correlations});
+    tile.data = xt::xarray<ComplexSample>::from_shape({nt, nb, layout.num_channels, layout.num_correlations});
     tile.flag = xt::xarray<bool>::from_shape({nt, nb, layout.num_channels, layout.num_correlations});
     tile.weight = xt::xarray<float>::from_shape({nt, nb, layout.num_channels, layout.num_correlations});
     for (std::size_t b = 0; b < nb; ++b) {
@@ -167,7 +167,7 @@ int main() {
         check(std::abs(tile.exposure(0, b) - 8.0) < 1.0e-6, "exposure round-trip");
         for (std::size_t c = 0; c < layout.num_channels; ++c) {
           for (std::size_t p = 0; p < layout.num_correlations; ++p) {
-            const complex_t expected = sample(t, b, c, p);
+            const ComplexSample expected = sample(t, b, c, p);
             check(std::abs(tile.data(0, b, c, p) - expected) < 1.0e-3F, "visibility round-trip");
             check(tile.flag(0, b, c, p) == (((t + b + c + p) % 2) == 0), "flag round-trip");
             check(std::abs(tile.weight(0, b, c, p) - weight_value(t, b, c, p, true)) < 1.0e-3F,
@@ -208,7 +208,7 @@ int main() {
     std::filesystem::remove_all(scalar_root);
   } catch (const std::exception& error) {
     std::cerr << "FAIL: unexpected exception: " << error.what() << "\n";
-    ++g_failures;
+    g_failures = g_failures + 1;
   }
 
   std::filesystem::remove_all(root);
