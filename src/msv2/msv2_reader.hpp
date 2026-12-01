@@ -26,7 +26,7 @@ public:
   Msv2Reader(const Msv2Reader&) = delete;
   Msv2Reader& operator=(const Msv2Reader&) = delete;
 
-  std::string format_name() const override { return "msv2"; }
+  MeasurementSetKind format() const override { return MeasurementSetKind::Msv2; }
   const MeasurementSetMetadata& metadata() const override { return m_metadata; }
   const VisibilityLayout& layout() const override { return m_layout; }
 

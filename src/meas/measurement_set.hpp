@@ -8,6 +8,29 @@
 
 namespace rastro {
 
+/// Storage format of a measurement set.
+enum class MeasurementSetKind {
+  /// MeasurementSet v2, backed by casacore tables.
+  Msv2,
+  /// MSv4 processing set, backed by Zarr v3.
+  Msv4,
+  /// In-memory measurement set, used by the conversion tests.
+  Memory,
+};
+
+/// Human-readable name of a measurement-set kind (`msv2`, `msv4`, `memory`).
+inline std::string to_string(MeasurementSetKind kind) {
+  switch (kind) {
+  case MeasurementSetKind::Msv2:
+    return "msv2";
+  case MeasurementSetKind::Msv4:
+    return "msv4";
+  case MeasurementSetKind::Memory:
+    return "memory";
+  }
+  return "unknown";
+}
+
 /// Read side of the measurement-set property API.
 ///
 /// A reader exposes its metadata and geometry once, then streams rectangular
@@ -17,8 +40,8 @@ class MeasurementSetReader {
 public:
   virtual ~MeasurementSetReader() = default;
 
-  /// Human-readable format name, e.g. `msv2` or `msv4`.
-  virtual std::string format_name() const = 0;
+  /// Storage format of the measurement set, e.g. `MeasurementSetKind::Msv2`.
+  virtual MeasurementSetKind format() const = 0;
 
   /// All the metadata, read once when the reader is constructed.
   virtual const MeasurementSetMetadata& metadata() const = 0;

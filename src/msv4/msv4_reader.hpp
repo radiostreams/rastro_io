@@ -14,7 +14,7 @@ class Msv4Reader : public MeasurementSetReader {
 public:
   explicit Msv4Reader(const std::string& path);
 
-  std::string format_name() const override { return "msv4"; }
+  MeasurementSetKind format() const override { return MeasurementSetKind::Msv4; }
   const MeasurementSetMetadata& metadata() const override { return m_metadata; }
   const VisibilityLayout& layout() const override { return m_layout; }
 

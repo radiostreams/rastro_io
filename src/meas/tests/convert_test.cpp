@@ -78,7 +78,7 @@ class MemoryReader : public rastro::MeasurementSetReader {
 public:
   MemoryReader() : m_metadata(make_metadata()), m_layout(make_layout()) {}
 
-  std::string format_name() const override { return "memory"; }
+  rastro::MeasurementSetKind format() const override { return rastro::MeasurementSetKind::Memory; }
   const rastro::MeasurementSetMetadata& metadata() const override { return m_metadata; }
   const rastro::VisibilityLayout& layout() const override { return m_layout; }
 

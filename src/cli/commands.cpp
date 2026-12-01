@@ -256,8 +256,8 @@ int run_convert(const std::vector<std::string>& args) {
     conversion.baseline_tile = result["baseline-tile"].as<std::size_t>();
 
     const VisibilityLayout& layout = reader->layout();
-    std::cout << "Converting " << source << " [" << reader->format_name() << "] -> " << destination << " [" << to_format
-              << "]\n";
+    std::cout << "Converting " << source << " [" << to_string(reader->format()) << "] -> " << destination << " ["
+              << to_format << "]\n";
     std::cout << "  grid: " << layout.num_times << " times x " << layout.num_baselines << " baselines x "
               << layout.num_channels << " channels x " << layout.num_correlations << " correlations\n";
 
