@@ -15,6 +15,7 @@ target_link_libraries(rastro
   PRIVATE
     rastro_msv2
     rastro_msv4
+    rastro_uvh5
     cxxopts::cxxopts
 )
 

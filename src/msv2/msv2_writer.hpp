@@ -37,6 +37,20 @@ private:
   std::size_t m_num_channels = 0;
   std::size_t m_num_correlations = 0;
   bool m_created = false;
+
+  /// Whether the per-channel `WEIGHT_SPECTRUM` column must be materialised.
+  ///
+  /// A MeasurementSet may store its weights either as a single value per
+  /// correlation (`WEIGHT`, shared by every channel) or as a full
+  /// `(ncorr, nchan)` spectrum (`WEIGHT_SPECTRUM`). The property API only
+  /// exposes the spectral form, so the writer recovers the distinction from
+  /// the data: the first non-empty tile decides the mode. Weight layouts are
+  /// uniform in practice (a table either has a spectral column for every row
+  /// or none at all), and writing the compact scalar column when possible
+  /// avoids materialising a full spectrum that would otherwise dwarf the
+  /// visibilities.
+  bool m_weight_mode_decided = false;
+  bool m_write_spectral_weights = true;
 };
 
 } // namespace rastro
