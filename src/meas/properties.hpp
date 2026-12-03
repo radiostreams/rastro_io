@@ -66,9 +66,9 @@ struct FeedProperties {
   xt::xarray<std::int32_t> spectral_window_id;
   xt::xarray<std::int32_t> num_receptors;
   xt::xarray<std::int32_t> beam_id;
-  /// Receptor positions in metres, shape `(n_feed, n_receptor, 3)`.
+  /// Receptor positions in metres, shape `(n_feed, 3)`.
   xt::xarray<double> position;
-  /// Receptor beam offsets in metres, shape `(n_feed, n_receptor, 3)`.
+  /// Receptor beam offsets in metres, shape `(n_feed, n_receptor, 2)`.
   xt::xarray<double> beam_offset;
   /// Receptor polarisation angles in radians, shape `(n_feed, n_receptor)`.
   xt::xarray<double> polarization_angle;

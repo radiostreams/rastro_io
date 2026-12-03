@@ -296,7 +296,7 @@ void fill_feeds(casacore::MeasurementSet& ms, const MeasurementSetMetadata& meta
     columns.numReceptors().put(row, feeds.num_receptors(i));
     columns.beamId().put(row, feeds.beam_id(i));
     if (has_values(feeds.position)) {
-      columns.position().put(row, xtensor_to_casacore(plane_of(feeds.position, i)));
+      columns.position().put(row, xtensor_to_casacore(row_of(feeds.position, i)));
     }
     if (has_values(feeds.beam_offset)) {
       columns.beamOffset().put(row, xtensor_to_casacore(plane_of(feeds.beam_offset, i)));

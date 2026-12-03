@@ -44,6 +44,7 @@
 #include <casacore/tables/Tables/RefRows.h>
 #include <casacore/tables/Tables/ScalarColumn.h>
 #include <casacore/tables/Tables/Table.h>
+#include <casacore/tables/Tables/TableLock.h>
 
 namespace rastro {
 namespace {
@@ -128,8 +129,8 @@ void read_feeds(const casacore::MeasurementSet& ms, MeasurementSetMetadata& meta
   for (std::size_t i = 0; i < count; ++i) {
     max_receptors = std::max<std::size_t>(max_receptors, static_cast<std::size_t>(columns.numReceptors().get(i)));
   }
-  metadata.feeds.position = xt::xarray<double>::from_shape({count, max_receptors, 3});
-  metadata.feeds.beam_offset = xt::xarray<double>::from_shape({count, max_receptors, 3});
+  metadata.feeds.position = xt::xarray<double>::from_shape({count, 3});
+  metadata.feeds.beam_offset = xt::xarray<double>::from_shape({count, max_receptors, 2});
   metadata.feeds.polarization_angle = xt::xarray<double>::from_shape({count, max_receptors});
 
   for (std::size_t i = 0; i < count; ++i) {
@@ -150,16 +151,20 @@ void read_feeds(const casacore::MeasurementSet& ms, MeasurementSetMetadata& meta
     columns.polarizationType().get(row, types);
 
     const std::vector<std::string> polarization_types(types.begin(), types.end());
-    const casacore::IPosition position_shape = position.shape();
     const casacore::IPosition offset_shape = offset.shape();
     const std::size_t receptors = max_receptors;
+    for (std::size_t d = 0; d < 3; ++d) {
+      metadata.feeds.position(i, d) = d < static_cast<std::size_t>(position.size())
+                                          ? position(casacore::IPosition(1, static_cast<casacore::Int>(d)))
+                                          : 0.0;
+    }
     for (std::size_t r = 0; r < receptors; ++r) {
-      for (std::size_t d = 0; d < 3; ++d) {
-        const casacore::IPosition index(2, static_cast<casacore::Int>(r), static_cast<casacore::Int>(d));
-        metadata.feeds.position(i, r, d) =
-            position_shape.size() == 2 && static_cast<std::size_t>(position_shape[0]) > r ? position(index) : 0.0;
+      for (std::size_t d = 0; d < 2; ++d) {
+        const bool present = offset_shape.size() == 2 && static_cast<std::size_t>(offset_shape[0]) > r &&
+                             static_cast<std::size_t>(offset_shape[1]) > d;
         metadata.feeds.beam_offset(i, r, d) =
-            offset_shape.size() == 2 && static_cast<std::size_t>(offset_shape[0]) > r ? offset(index) : 0.0;
+            present ? offset(casacore::IPosition(2, static_cast<casacore::Int>(r), static_cast<casacore::Int>(d)))
+                    : 0.0;
       }
       metadata.feeds.polarization_angle(i, r) =
           r < static_cast<std::size_t>(angle.size()) ? angle(static_cast<casacore::uInt>(r)) : 0.0;
@@ -294,7 +299,7 @@ struct Msv2Reader::Impl {
   static constexpr std::size_t k_has_uvw = 5;
   std::bitset<6> present;
 
-  explicit Impl(const std::string& path) : ms(path) {}
+  explicit Impl(const std::string& path) : ms(path, casacore::TableLock(casacore::TableLock::NoLocking)) {}
 };
 
 Msv2Reader::Msv2Reader(const std::string& path) : m_impl(std::make_unique<Impl>(path)) {

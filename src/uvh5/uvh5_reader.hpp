@@ -22,7 +22,7 @@ public:
   Uvh5Reader(const Uvh5Reader&) = delete;
   Uvh5Reader& operator=(const Uvh5Reader&) = delete;
 
-  std::string format_name() const override { return "uvh5"; }
+  MeasurementSetKind format() const override { return MeasurementSetKind::Uvh5; }
   const MeasurementSetMetadata& metadata() const override { return m_metadata; }
   const VisibilityLayout& layout() const override { return m_layout; }
 

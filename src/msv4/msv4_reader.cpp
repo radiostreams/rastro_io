@@ -192,6 +192,19 @@ VisibilityTile Msv4Reader::read_tile(std::size_t time_start, std::size_t baselin
     }
   }
 
+  // The scan and field identifiers only vary with time in MSv4; broadcast
+  // them over the baseline axis so a tile exposes the full per-cell content.
+  tile.scan_number = xt::xarray<std::int32_t>::from_shape({num_times, num_baselines});
+  tile.field_id = xt::xarray<std::int32_t>::from_shape({num_times, num_baselines});
+  for (std::size_t t = 0; t < num_times; ++t) {
+    const std::int32_t scan = m_layout.scan_number.size() > time_start + t ? m_layout.scan_number(time_start + t) : 0;
+    const std::int32_t field = m_layout.field_id.size() > time_start + t ? m_layout.field_id(time_start + t) : 0;
+    for (std::size_t b = 0; b < num_baselines; ++b) {
+      tile.scan_number(t, b) = scan;
+      tile.field_id(t, b) = field;
+    }
+  }
+
   tile.data = ms.read<ComplexSample>("VISIBILITY", cell_region);
   if (m_present.test(k_has_flag)) {
     tile.flag = ms.read<bool>("FLAG", cell_region);

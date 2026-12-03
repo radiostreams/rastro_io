@@ -28,6 +28,7 @@
 #include <casacore/ms/MeasurementSets/MSSpectralWindow.h>
 #include <casacore/ms/MeasurementSets/MeasurementSet.h>
 #include <casacore/tables/Tables/Table.h>
+#include <casacore/tables/Tables/TableLock.h>
 
 #include <iomanip>
 #include <ostream>
@@ -258,7 +259,7 @@ bool is_msv2_measurement_set(const std::string& path) {
   }
 
   try {
-    const casacore::MeasurementSet ms(path);
+    const casacore::MeasurementSet ms(path, casacore::TableLock(casacore::TableLock::NoLocking));
     // The root table of a MeasurementSet carries the MS_VERSION keyword.
     return ms.keywordSet().isDefined("MS_VERSION");
   } catch (const std::exception&) {
@@ -267,7 +268,7 @@ bool is_msv2_measurement_set(const std::string& path) {
 }
 
 void print_msv2_summary(const std::string& path, std::ostream& out, bool verbose) {
-  const casacore::MeasurementSet ms(path);
+  const casacore::MeasurementSet ms(path, casacore::TableLock(casacore::TableLock::NoLocking));
 
   out << std::setprecision(10);
   out << "Summary:\n";

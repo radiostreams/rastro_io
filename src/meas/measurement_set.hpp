@@ -14,6 +14,8 @@ enum class MeasurementSetKind {
   Msv2,
   /// MSv4 processing set, backed by Zarr v3.
   Msv4,
+  /// UVH5 visibility file, backed by HDF5.
+  Uvh5,
   /// In-memory measurement set, used by the conversion tests.
   Memory,
 };
@@ -25,6 +27,8 @@ inline std::string to_string(MeasurementSetKind kind) {
     return "msv2";
   case MeasurementSetKind::Msv4:
     return "msv4";
+  case MeasurementSetKind::Uvh5:
+    return "uvh5";
   case MeasurementSetKind::Memory:
     return "memory";
   }
