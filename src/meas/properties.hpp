@@ -19,7 +19,7 @@
 namespace rastro {
 
 /// Visibility sample scalar type, matching the MeasurementSet DATA column.
-using complex_t = std::complex<float>;
+using ComplexSample = std::complex<float>;
 
 /// Seconds between the modified Julian date epoch (1858-11-17) and the Unix
 /// epoch (1970-01-01), i.e. 40587 days.
@@ -211,7 +211,7 @@ struct VisibilityTile {
   xt::xarray<std::int32_t> field_id;
 
   /// Complex visibilities, shape `(num_times, num_baselines, n_channel, n_corr)`.
-  xt::xarray<complex_t> data;
+  xt::xarray<ComplexSample> data;
   /// Flags, same shape as `data`.
   xt::xarray<bool> flag;
   /// Weights (`1/sigma^2`), same shape as `data`.

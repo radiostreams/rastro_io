@@ -3,6 +3,7 @@
 #include "meas/measurement_set.hpp"
 
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -35,7 +36,7 @@ public:
 
 private:
   struct Impl;
-  Impl* m_impl = nullptr;
+  std::unique_ptr<Impl> m_impl;
   MeasurementSetMetadata m_metadata;
   VisibilityLayout m_layout;
 };

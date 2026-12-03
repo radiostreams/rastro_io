@@ -17,12 +17,12 @@
 
 namespace {
 
-int g_failures = 0;
+std::int32_t g_failures = 0;
 
 void check(bool condition, const std::string& message) {
   if (!condition) {
     std::cerr << "FAIL: " << message << "\n";
-    ++g_failures;
+    g_failures = g_failures + 1;
   }
 }
 
@@ -54,7 +54,7 @@ void test_double_roundtrip(const std::string& root, rastro::ZarrCodec codec, boo
   info.element_bytes = 8;
   info.codec = codec;
   info.codec_configuration = codec_configuration(codec);
-  info.crc32c = crc32c;
+  info.flags.set(rastro::ZarrArrayInfo::k_crc32c, crc32c);
   info.fill_value = 0.0;
   info.dimension_names = {"row", "column"};
   writer.create_array(info);

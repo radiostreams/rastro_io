@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <filesystem>
 #include <map>
 #include <stdexcept>
@@ -107,7 +106,8 @@ template <class E> casacore::Array<typename E::value_type> xtensor_to_casacore(c
     }
     storage[target] = data.data()[source];
     for (std::size_t d = rank; d-- > 0;) {
-      if (++index[d] < data.shape()[d]) {
+      index[d] = index[d] + 1;
+      if (index[d] < data.shape()[d]) {
         break;
       }
       index[d] = 0;
@@ -162,6 +162,41 @@ casacore::Array<T> cell_2d(const xt::xarray<T>& tile, std::size_t t, std::size_t
     }
   }
   return cell;
+}
+
+/// True when the tile carries a weight that actually varies with the channel.
+///
+/// `VisibilityTile::weight` is always shaped `(time, baseline, channel,
+/// correlation)`, even when the source stored a single scalar weight per
+/// correlation (for example MSv2's compact `WEIGHT` column). Such a broadcast
+/// weight is constant along the channel axis; detecting that lets the writer
+/// emit the compact scalar `WEIGHT` column instead of a full
+/// `WEIGHT_SPECTRUM`, which for a large dataset saves several tens of GiB.
+bool has_spectral_weights(const VisibilityTile& tile) {
+  if (tile.weight.size() != tile.data.size()) {
+    return false;
+  }
+  const std::vector<std::size_t> shape(tile.weight.shape().begin(), tile.weight.shape().end());
+  const std::size_t channels = shape[2];
+  const std::size_t correlations = shape[3];
+  if (channels < 2) {
+    return false;
+  }
+  // Any strict difference along the channel axis means the weights are
+  // genuinely spectral; comparing exactly is the conservative choice.
+  for (std::size_t t = 0; t < shape[0]; ++t) {
+    for (std::size_t b = 0; b < shape[1]; ++b) {
+      for (std::size_t p = 0; p < correlations; ++p) {
+        const float first = tile.weight(t, b, 0, p);
+        for (std::size_t c = 1; c < channels; ++c) {
+          if (tile.weight(t, b, c, p) != first) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
 }
 
 casacore::Slicer row_slicer(std::size_t start, std::size_t count) {
@@ -406,7 +441,9 @@ struct Msv2Writer::Impl {
   std::unique_ptr<casacore::MeasurementSet> ms;
 };
 
-Msv2Writer::Msv2Writer(std::string path) : m_path(std::move(path)), m_impl(new Impl()) {}
+Msv2Writer::Msv2Writer(std::string path) : m_path(std::move(path)), m_impl(new Impl()) {
+  m_state.set(k_write_spectral_weights);
+}
 
 Msv2Writer::~Msv2Writer() = default;
 
@@ -545,11 +582,11 @@ void Msv2Writer::create(const MeasurementSetMetadata& metadata, const Visibility
   fill_sources(ms, metadata);
   fill_processor(ms, metadata);
 
-  m_created = true;
+  m_state.set(k_created);
 }
 
 void Msv2Writer::write_tile(const VisibilityTile& tile) {
-  if (!m_created) {
+  if (!m_state.test(k_created)) {
     throw std::logic_error("Msv2Writer: write_tile called before create");
   }
   const std::size_t num_times = tile.data.shape()[0];
@@ -560,6 +597,21 @@ void Msv2Writer::write_tile(const VisibilityTile& tile) {
   }
   casacore::MeasurementSet& ms = *m_impl->ms;
   const std::size_t row_start = m_rows_written;
+
+  // Decide once, from the first tile that carries weights, whether the compact
+  // scalar `WEIGHT` column is enough. Weight layouts are uniform in practice:
+  // a table either has a `WEIGHT_SPECTRUM` for every row or none at all. If a
+  // later tile unexpectedly turns out spectral after we committed to the
+  // scalar form, fail loudly rather than silently dropping the information.
+  if (tile.weight.size() == tile.data.size()) {
+    if (!m_state.test(k_weight_mode_decided)) {
+      m_state.set(k_write_spectral_weights, has_spectral_weights(tile));
+      m_state.set(k_weight_mode_decided);
+    } else if (!m_state.test(k_write_spectral_weights) && has_spectral_weights(tile)) {
+      throw std::runtime_error("Msv2Writer: mixed scalar and spectral weights are not supported");
+    }
+  }
+
   ms.addRow(static_cast<casacore::rownr_t>(rows));
 
   casacore::MSColumns columns(ms);
@@ -630,7 +682,7 @@ void Msv2Writer::write_tile(const VisibilityTile& tile) {
       if (tile.flag.size() == tile.data.size()) {
         columns.flag().put(row, cell_2d(tile.flag, t, b, m_num_channels, m_num_correlations));
       }
-      if (tile.weight.size() == tile.data.size()) {
+      if (m_state.test(k_write_spectral_weights) && tile.weight.size() == tile.data.size()) {
         columns.weightSpectrum().put(row, cell_2d(tile.weight, t, b, m_num_channels, m_num_correlations));
       }
       if (has_values(tile.uvw)) {
@@ -646,8 +698,9 @@ void Msv2Writer::write_tile(const VisibilityTile& tile) {
     }
   }
 
-  // WEIGHT is written both spectrally and as a per-correlation average so
-  // that every consumer finds the information where it expects it.
+  // The per-correlation `WEIGHT`/`SIGMA` columns are always written. When the
+  // weights are genuinely spectral they hold the channel mean (a best-effort
+  // scalar view) in addition to the full `WEIGHT_SPECTRUM` above.
   if (tile.weight.size() == tile.data.size()) {
     xt::xarray<casacore::Float> average = xt::xarray<casacore::Float>::from_shape({m_num_correlations, rows});
     xt::xarray<casacore::Float> sigma = xt::xarray<casacore::Float>::from_shape({m_num_correlations, rows});
@@ -694,6 +747,17 @@ void Msv2Writer::write_tile(const VisibilityTile& tile) {
 
 void Msv2Writer::finalize() {
   if (m_impl->ms) {
+    if (m_state.test(k_weight_mode_decided) && !m_state.test(k_write_spectral_weights)) {
+      // Nothing was ever written to the spectral columns, so drop them. The
+      // resulting MeasurementSet then has exactly the compact scalar weight
+      // layout that consumers such as wsclean expect for such data.
+      if (m_impl->ms->tableDesc().isColumn("WEIGHT_SPECTRUM")) {
+        m_impl->ms->removeColumn("WEIGHT_SPECTRUM");
+      }
+      if (m_impl->ms->tableDesc().isColumn("SIGMA_SPECTRUM")) {
+        m_impl->ms->removeColumn("SIGMA_SPECTRUM");
+      }
+    }
     m_impl->ms->flush();
   }
 }

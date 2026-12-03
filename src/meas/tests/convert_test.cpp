@@ -14,21 +14,21 @@
 
 namespace {
 
-int g_failures = 0;
+std::int32_t g_failures = 0;
 
 void check(bool condition, const std::string& message) {
   if (!condition) {
     std::cerr << "FAIL: " << message << "\n";
-    ++g_failures;
+    g_failures = g_failures + 1;
   }
 }
 
-using rastro::complex_t;
+using rastro::ComplexSample;
 
 /// Deterministic synthetic value for a sample of the reference dataset.
-complex_t sample_value(std::size_t t, std::size_t b, std::size_t c, std::size_t p) {
-  return complex_t(static_cast<float>(t * 1000 + b * 100 + c * 10 + p),
-                   static_cast<float>(-static_cast<int>(t * 100 + b * 10 + c + p)));
+ComplexSample sample_value(std::size_t t, std::size_t b, std::size_t c, std::size_t p) {
+  return ComplexSample(static_cast<float>(t * 1000 + b * 100 + c * 10 + p),
+                       static_cast<float>(-static_cast<int>(t * 100 + b * 10 + c + p)));
 }
 
 rastro::MeasurementSetMetadata make_metadata() {
@@ -94,8 +94,8 @@ public:
     tile.time_centroid = xt::xarray<double>::from_shape({num_times, num_baselines});
     tile.scan_number = xt::xarray<std::int32_t>::from_shape({num_times, num_baselines});
     tile.field_id = xt::xarray<std::int32_t>::from_shape({num_times, num_baselines});
-    tile.data =
-        xt::xarray<complex_t>::from_shape({num_times, num_baselines, m_layout.num_channels, m_layout.num_correlations});
+    tile.data = xt::xarray<ComplexSample>::from_shape(
+        {num_times, num_baselines, m_layout.num_channels, m_layout.num_correlations});
     tile.flag =
         xt::xarray<bool>::from_shape({num_times, num_baselines, m_layout.num_channels, m_layout.num_correlations});
     tile.weight =
@@ -136,7 +136,7 @@ public:
   void create(const rastro::MeasurementSetMetadata& metadata, const rastro::VisibilityLayout& layout) override {
     m_metadata = metadata;
     m_layout = layout;
-    m_data = xt::xarray<complex_t>::from_shape(
+    m_data = xt::xarray<ComplexSample>::from_shape(
         {layout.num_times, layout.num_baselines, layout.num_channels, layout.num_correlations});
     m_flag = xt::xarray<bool>::from_shape(
         {layout.num_times, layout.num_baselines, layout.num_channels, layout.num_correlations});
@@ -148,7 +148,7 @@ public:
   }
 
   void write_tile(const rastro::VisibilityTile& tile) override {
-    ++m_tile_count;
+    m_tile_count = m_tile_count + 1;
     const std::size_t nt = tile.data.shape()[0];
     const std::size_t nb = tile.data.shape()[1];
     const std::size_t nc = tile.data.shape()[2];
@@ -177,7 +177,7 @@ public:
   std::size_t tile_count() const { return m_tile_count; }
   bool finalized() const { return m_finalized; }
   const rastro::MeasurementSetMetadata& metadata() const { return m_metadata; }
-  const xt::xarray<complex_t>& data() const { return m_data; }
+  const xt::xarray<ComplexSample>& data() const { return m_data; }
   const xt::xarray<bool>& flag() const { return m_flag; }
   const xt::xarray<float>& weight() const { return m_weight; }
   const xt::xarray<double>& time() const { return m_time; }
@@ -186,7 +186,7 @@ public:
 private:
   rastro::MeasurementSetMetadata m_metadata;
   rastro::VisibilityLayout m_layout;
-  xt::xarray<complex_t> m_data;
+  xt::xarray<ComplexSample> m_data;
   xt::xarray<bool> m_flag;
   xt::xarray<float> m_weight;
   xt::xarray<double> m_time;
@@ -203,8 +203,9 @@ void test_conversion() {
   options.baseline_tile = 2;
 
   std::size_t progress_calls = 0;
-  rastro::convert_measurement_set(reader, writer, options,
-                                  [&](std::size_t, std::size_t, const rastro::VisibilityTile&) { ++progress_calls; });
+  rastro::convert_measurement_set(
+      reader, writer, options,
+      [&](std::size_t, std::size_t, const rastro::VisibilityTile&) { progress_calls = progress_calls + 1; });
 
   const rastro::VisibilityLayout& layout = reader.layout();
   check(writer.finalized(), "writer finalized");

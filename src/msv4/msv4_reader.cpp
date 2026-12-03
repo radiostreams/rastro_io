@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -163,10 +162,10 @@ Msv4Reader::Msv4Reader(const std::string& path) : m_set(path) {
     }
   }
 
-  m_has_flag = has_child(ms, "FLAG");
-  m_has_weight = has_child(ms, "WEIGHT");
-  m_has_time_centroid = has_child(ms, "TIME_CENTROID");
-  m_has_effective_integration_time = has_child(ms, "EFFECTIVE_INTEGRATION_TIME");
+  m_present.set(k_has_flag, has_child(ms, "FLAG"));
+  m_present.set(k_has_weight, has_child(ms, "WEIGHT"));
+  m_present.set(k_has_time_centroid, has_child(ms, "TIME_CENTROID"));
+  m_present.set(k_has_effective_integration_time, has_child(ms, "EFFECTIVE_INTEGRATION_TIME"));
 
   if (m_layout.time.size() > 0) {
     const double minimum = *std::min_element(m_layout.time.begin(), m_layout.time.end());
@@ -193,14 +192,14 @@ VisibilityTile Msv4Reader::read_tile(std::size_t time_start, std::size_t baselin
     }
   }
 
-  tile.data = ms.read<complex_t>("VISIBILITY", cell_region);
-  if (m_has_flag) {
+  tile.data = ms.read<ComplexSample>("VISIBILITY", cell_region);
+  if (m_present.test(k_has_flag)) {
     tile.flag = ms.read<bool>("FLAG", cell_region);
   } else {
     tile.flag = xt::xarray<bool>::from_shape(tile.data.shape());
     std::fill(tile.flag.begin(), tile.flag.end(), false);
   }
-  if (m_has_weight) {
+  if (m_present.test(k_has_weight)) {
     tile.weight = ms.read<float>("WEIGHT", cell_region);
   } else {
     tile.weight = xt::xarray<float>::from_shape(tile.data.shape());
@@ -209,7 +208,7 @@ VisibilityTile Msv4Reader::read_tile(std::size_t time_start, std::size_t baselin
 
   tile.uvw = ms.read<double>("UVW", {ZarrSlice{time_start, num_times}, ZarrSlice{baseline_start, num_baselines}});
 
-  if (m_has_time_centroid) {
+  if (m_present.test(k_has_time_centroid)) {
     tile.time_centroid = ms.read<double>("TIME_CENTROID", cell_region);
   } else {
     tile.time_centroid = xt::xarray<double>::from_shape({num_times, num_baselines});
@@ -219,7 +218,7 @@ VisibilityTile Msv4Reader::read_tile(std::size_t time_start, std::size_t baselin
       }
     }
   }
-  if (m_has_effective_integration_time) {
+  if (m_present.test(k_has_effective_integration_time)) {
     tile.exposure = ms.read<double>("EFFECTIVE_INTEGRATION_TIME", cell_region);
     tile.interval = tile.exposure;
   } else {

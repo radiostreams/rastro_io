@@ -3,6 +3,8 @@
 #include "meas/measurement_set.hpp"
 #include "msv4/measurement_set.hpp"
 
+#include <bitset>
+#include <cstddef>
 #include <optional>
 #include <string>
 
@@ -27,10 +29,12 @@ private:
   std::optional<MeasurementSetV4> m_ms;
   MeasurementSetMetadata m_metadata;
   VisibilityLayout m_layout;
-  bool m_has_flag = false;
-  bool m_has_weight = false;
-  bool m_has_time_centroid = false;
-  bool m_has_effective_integration_time = false;
+  /// Presence bits for the optional MSv4 data variables.
+  static constexpr std::size_t k_has_flag = 0;
+  static constexpr std::size_t k_has_weight = 1;
+  static constexpr std::size_t k_has_time_centroid = 2;
+  static constexpr std::size_t k_has_effective_integration_time = 3;
+  std::bitset<4> m_present;
 };
 
 } // namespace rastro

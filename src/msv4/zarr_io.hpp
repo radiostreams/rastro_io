@@ -16,7 +16,9 @@
 // supported.
 
 #include <bit>
+#include <bitset>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <string_view>
@@ -28,7 +30,7 @@
 namespace rastro {
 
 /// Scalar element types handled by the Zarr layer.
-enum class ZarrDtype {
+enum class ZarrDtype : std::uint8_t {
   Boolean,
   Int8,
   Int16,
@@ -53,7 +55,7 @@ enum class ZarrDtype {
 };
 
 /// Compression codec applied to a chunk.
-enum class ZarrCodec { None, Blosc, Zstd, Gzip, Zlib, Lz4 };
+enum class ZarrCodec : std::uint8_t { None, Blosc, Zstd, Gzip, Zlib, Lz4 };
 
 /// Sentinel meaning "until the end of the dimension".
 inline constexpr std::size_t zarr_all = static_cast<std::size_t>(-1);
@@ -67,7 +69,7 @@ struct ZarrSlice {
 /// Array metadata (Zarr v2 or v3). Never carries bulk data.
 struct ZarrArrayInfo {
   std::string path;
-  int zarr_format = 3;
+  std::int32_t zarr_format = 3;
   std::vector<std::size_t> shape;
   std::vector<std::size_t> chunks;
   std::vector<std::string> dimension_names;
@@ -76,12 +78,14 @@ struct ZarrArrayInfo {
   std::size_t element_bytes = 0;
   /// Byte order declared by the v3 `bytes` codec or the v2 dtype prefix.
   std::endian endianness = std::endian::little;
-  /// True for a column-major (Fortran) chunk layout (v2 `order: "F"`).
-  bool fortran_order = false;
+  /// Boolean traits, indexed by the `k_*` constants below.
+  std::bitset<2> flags;
+  /// Bit position of the column-major (Fortran) chunk layout flag (v2 `order: "F"`).
+  static constexpr std::size_t k_fortran_order = 0;
+  /// Bit position of the v3 `crc32c` codec flag.
+  static constexpr std::size_t k_crc32c = 1;
   ZarrCodec codec = ZarrCodec::None;
   nlohmann::json codec_configuration = nlohmann::json::object();
-  /// True when the v3 `crc32c` codec is part of the pipeline.
-  bool crc32c = false;
   nlohmann::json fill_value = nullptr;
   nlohmann::json attributes = nlohmann::json::object();
   /// Zarr v2 chunk key separator ('.' or '/'); unused for v3.

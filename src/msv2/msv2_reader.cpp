@@ -1,9 +1,9 @@
 #include "msv2_reader.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <limits>
 #include <map>
 #include <memory>
@@ -284,17 +284,20 @@ struct Msv2Reader::Impl {
   std::vector<double> raw_times;
   std::size_t num_channels = 0;
   std::size_t num_correlations = 0;
-  bool has_flag = false;
-  bool has_weight = false;
-  bool has_weight_spectrum = false;
-  bool has_sigma = false;
-  bool has_sigma_spectrum = false;
-  bool has_uvw = false;
+
+  /// Presence bits for the optional MeasurementSet columns.
+  static constexpr std::size_t k_has_flag = 0;
+  static constexpr std::size_t k_has_weight = 1;
+  static constexpr std::size_t k_has_weight_spectrum = 2;
+  static constexpr std::size_t k_has_sigma = 3;
+  static constexpr std::size_t k_has_sigma_spectrum = 4;
+  static constexpr std::size_t k_has_uvw = 5;
+  std::bitset<6> present;
 
   explicit Impl(const std::string& path) : ms(path) {}
 };
 
-Msv2Reader::Msv2Reader(const std::string& path) : m_impl(new Impl(path)) {
+Msv2Reader::Msv2Reader(const std::string& path) : m_impl(std::make_unique<Impl>(path)) {
   const casacore::MeasurementSet& ms = m_impl->ms;
   if (!ms.keywordSet().isDefined("MS_VERSION")) {
     throw std::runtime_error(path + " is not a MeasurementSet v2");
@@ -302,7 +305,7 @@ Msv2Reader::Msv2Reader(const std::string& path) : m_impl(new Impl(path)) {
 
   m_metadata.name = "visibility";
   m_metadata.creator = "rastro-io";
-  m_metadata.schema_version = "4.0.0";
+  m_metadata.schema_version = "2.0";
 
   read_observation(ms, m_metadata);
   read_antennas(ms, m_metadata);
@@ -385,12 +388,12 @@ Msv2Reader::Msv2Reader(const std::string& path) : m_impl(new Impl(path)) {
   }
 
   const casacore::TableDesc& desc = ms.tableDesc();
-  m_impl->has_flag = desc.isColumn("FLAG");
-  m_impl->has_weight = desc.isColumn("WEIGHT");
-  m_impl->has_weight_spectrum = desc.isColumn("WEIGHT_SPECTRUM");
-  m_impl->has_sigma = desc.isColumn("SIGMA");
-  m_impl->has_sigma_spectrum = desc.isColumn("SIGMA_SPECTRUM");
-  m_impl->has_uvw = desc.isColumn("UVW");
+  m_impl->present.set(Impl::k_has_flag, desc.isColumn("FLAG"));
+  m_impl->present.set(Impl::k_has_weight, desc.isColumn("WEIGHT"));
+  m_impl->present.set(Impl::k_has_weight_spectrum, desc.isColumn("WEIGHT_SPECTRUM"));
+  m_impl->present.set(Impl::k_has_sigma, desc.isColumn("SIGMA"));
+  m_impl->present.set(Impl::k_has_sigma_spectrum, desc.isColumn("SIGMA_SPECTRUM"));
+  m_impl->present.set(Impl::k_has_uvw, desc.isColumn("UVW"));
 
   m_layout.num_channels = m_metadata.spectral_window.frequency.size();
   m_layout.num_correlations = m_metadata.polarization.correlation_type.size();
@@ -405,7 +408,7 @@ Msv2Reader::Msv2Reader(const std::string& path) : m_impl(new Impl(path)) {
   }
 }
 
-Msv2Reader::~Msv2Reader() { delete m_impl; }
+Msv2Reader::~Msv2Reader() = default;
 
 /// Copy a 2-D casacore cell into a tile at `(t, b)`.
 ///
@@ -465,7 +468,7 @@ VisibilityTile Msv2Reader::read_tile(std::size_t time_start, std::size_t baselin
   tile.scan_number = xt::xarray<std::int32_t>::from_shape({num_times, num_baselines});
   tile.field_id = xt::xarray<std::int32_t>::from_shape({num_times, num_baselines});
   tile.data =
-      xt::xarray<complex_t>::from_shape({num_times, num_baselines, m_impl->num_channels, m_impl->num_correlations});
+      xt::xarray<ComplexSample>::from_shape({num_times, num_baselines, m_impl->num_channels, m_impl->num_correlations});
   tile.flag = xt::xarray<bool>::from_shape({num_times, num_baselines, m_impl->num_channels, m_impl->num_correlations});
   tile.weight =
       xt::xarray<float>::from_shape({num_times, num_baselines, m_impl->num_channels, m_impl->num_correlations});
@@ -473,7 +476,7 @@ VisibilityTile Msv2Reader::read_tile(std::size_t time_start, std::size_t baselin
   std::fill(tile.interval.begin(), tile.interval.end(), 0.0);
   std::fill(tile.scan_number.begin(), tile.scan_number.end(), -1);
   std::fill(tile.field_id.begin(), tile.field_id.end(), 0);
-  std::fill(tile.data.begin(), tile.data.end(), complex_t(0.0F, 0.0F));
+  std::fill(tile.data.begin(), tile.data.end(), ComplexSample(0.0F, 0.0F));
   std::fill(tile.flag.begin(), tile.flag.end(), true);
   std::fill(tile.weight.begin(), tile.weight.end(), 0.0F);
 
@@ -506,22 +509,22 @@ VisibilityTile Msv2Reader::read_tile(std::size_t time_start, std::size_t baselin
 
     std::unique_ptr<casacore::ArrayColumn<casacore::Bool>> flag_column;
     casacore::Array<casacore::Bool> flag_cell;
-    if (m_impl->has_flag) {
+    if (m_impl->present.test(Impl::k_has_flag)) {
       flag_column = std::make_unique<casacore::ArrayColumn<casacore::Bool>>(ms, "FLAG");
     }
     std::unique_ptr<casacore::ArrayColumn<casacore::Float>> weight_spectrum_column;
     casacore::Array<casacore::Float> weight_spectrum_cell;
-    if (m_impl->has_weight_spectrum) {
+    if (m_impl->present.test(Impl::k_has_weight_spectrum)) {
       weight_spectrum_column = std::make_unique<casacore::ArrayColumn<casacore::Float>>(ms, "WEIGHT_SPECTRUM");
     }
     std::unique_ptr<casacore::ArrayColumn<casacore::Float>> weight_column;
     casacore::Array<casacore::Float> weight_cell;
-    if (!m_impl->has_weight_spectrum && m_impl->has_weight) {
+    if (!m_impl->present.test(Impl::k_has_weight_spectrum) && m_impl->present.test(Impl::k_has_weight)) {
       weight_column = std::make_unique<casacore::ArrayColumn<casacore::Float>>(ms, "WEIGHT");
     }
     std::unique_ptr<casacore::ArrayColumn<casacore::Double>> uvw_column;
     casacore::Array<casacore::Double> uvw_cell;
-    if (m_impl->has_uvw) {
+    if (m_impl->present.test(Impl::k_has_uvw)) {
       uvw_column = std::make_unique<casacore::ArrayColumn<casacore::Double>>(ms, "UVW");
     }
 

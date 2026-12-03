@@ -8,6 +8,12 @@
 #include "msv4/measurement_set.hpp"
 #include "msv4/msv4_reader.hpp"
 #include "msv4/msv4_writer.hpp"
+#include "uvh5/measurement_set.hpp"
+#include "uvh5/uvh5_reader.hpp"
+#include "uvh5/uvh5_writer.hpp"
+
+#include <algorithm>
+#include <cctype>
 
 #include <cxxopts.hpp>
 
@@ -38,29 +44,34 @@ constexpr const char* general_usage = R"(rastro — I/O toolkit for radio astron
 Usage:
   rastro help [command]
   rastro summary [--verbose] <file>
-  rastro convert --to-format=<msv2|msv4> <source> <destination>
+  rastro convert --to-format=<msv2|msv4|uvh5> <source> <destination>
 
 Commands:
   help      Print usage information
-  summary   Print metadata of a visibility file (MeasurementSet v2 or MSv4)
+  summary   Print metadata of a visibility file (MeasurementSet v2, MSv4 or UVH5)
   convert   Convert a visibility file between formats
 )";
 
 constexpr const char* convert_usage = R"(rastro convert — convert a visibility file between formats
 
 Usage:
-  rastro convert --to-format=<msv2|msv4> [--time-tile=<n>] [--baseline-tile=<n>] <source> <destination>
+  rastro convert --to-format=<msv2|msv4|uvh5> [--time-tile=<n>] [--baseline-tile=<n>]
+                 [--compression=<none|zlib|lzf>] [--compression-level=<n>]
+                 <source> <destination>
 
-Converts between MeasurementSet v2 (casacore directory) and MSv4 (Zarr v3
-processing set). The destination is created if its parent directory does not
-exist; if the destination itself already exists the command fails.
+Converts between MeasurementSet v2 (casacore directory), MSv4 (Zarr v3
+processing set) and UVH5 (HDF5). The destination is created if its parent
+directory does not exist; if the destination itself already exists the command
+fails.
 
 Data is streamed tile by tile, so files larger than memory can be converted.
 
 Options:
-  --to-format=<msv2|msv4>   Output format (required)
-  --time-tile=<n>           Integrations per tile (default 1)
-  --baseline-tile=<n>       Baselines per tile (default all)
+  --to-format=<msv2|msv4|uvh5>  Output format (required)
+  --time-tile=<n>               Integrations per tile (default 1)
+  --baseline-tile=<n>           Baselines per tile (default all)
+  --compression=<none|zlib|lzf> UVH5 data filter (default zlib)
+  --compression-level=<n>       zlib level, 1..9 (default 4)
 )";
 
 constexpr const char* summary_usage = R"(rastro summary — print metadata of a visibility file
@@ -68,10 +79,10 @@ constexpr const char* summary_usage = R"(rastro summary — print metadata of a 
 Usage:
   rastro summary [--verbose] <file>
 
-The file must be a MeasurementSet v2 directory or an MSv4 processing set
-(Zarr v3). Only the table/array metadata and the small subtables or coordinate
-arrays are read; the bulk visibility data is never loaded, so the command
-stays cheap even for very large files.
+The file must be a MeasurementSet v2 directory, an MSv4 processing set
+(Zarr v3) or a UVH5 file (HDF5). Only the table/array metadata and the small
+subtables or coordinate arrays are read; the bulk visibility data is never
+loaded, so the command stays cheap even for very large files.
 
 Options:
   --verbose   Print also per-antenna/per-field/per-feed details and the log (HISTORY table or sub-datasets)
@@ -175,8 +186,13 @@ int run_summary(const std::vector<std::string>& args) {
     return 0;
   }
 
-  std::cerr << "error: unsupported file format (expected a MeasurementSet v2 or an MSv4 processing set): " << path
-            << "\n";
+  if (print_summary_if_format<MeasurementSetUvh5Format>(path, std::cout, verbose)) {
+    return 0;
+  }
+
+  std::cerr << "error: unsupported file format (expected a MeasurementSet v2, an MSv4 processing set or a UVH5 "
+               "file): "
+            << path << "\n";
   return 1;
 }
 
@@ -188,16 +204,41 @@ std::unique_ptr<MeasurementSetReader> open_reader(const std::string& path) {
   if (is_msv4_processing_set(path)) {
     return std::make_unique<Msv4Reader>(path);
   }
+  if (is_uvh5_measurement_set(path)) {
+    return std::make_unique<Uvh5Reader>(path);
+  }
   return nullptr;
+}
+
+/// Parse the UVH5 compression option.
+bool parse_compression(const std::string& value, Uvh5Compression& compression) {
+  std::string lowered = value;
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                 [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+  if (lowered == "none") {
+    compression = Uvh5Compression::None;
+    return true;
+  }
+  if (lowered == "zlib" || lowered == "deflate") {
+    compression = Uvh5Compression::Deflate;
+    return true;
+  }
+  if (lowered == "lzf") {
+    compression = Uvh5Compression::Lzf;
+    return true;
+  }
+  return false;
 }
 
 /// Handle `rastro convert --to-format=<...> <source> <destination>`.
 int run_convert(const std::vector<std::string>& args) {
   cxxopts::Options options("rastro convert", "Convert a visibility file between formats");
-  options.add_options()("h,help", "Print usage")("to-format", "Output format (msv2 or msv4)",
+  options.add_options()("h,help", "Print usage")("to-format", "Output format (msv2, msv4 or uvh5)",
                                                  cxxopts::value<std::string>())(
       "time-tile", "Integrations per tile", cxxopts::value<std::size_t>()->default_value("1"))(
       "baseline-tile", "Baselines per tile (0 = all)", cxxopts::value<std::size_t>()->default_value("0"))(
+      "compression", "UVH5 compression (none, zlib, lzf)", cxxopts::value<std::string>()->default_value("zlib"))(
+      "compression-level", "UVH5 zlib level (1..9)", cxxopts::value<unsigned>()->default_value("4"))(
       "source", "Source visibility file", cxxopts::value<std::string>())("destination", "Destination visibility file",
                                                                          cxxopts::value<std::string>());
   options.parse_positional({"source", "destination"});
@@ -234,8 +275,22 @@ int run_convert(const std::vector<std::string>& args) {
     writer = std::make_unique<Msv2Writer>(destination);
   } else if (to_format == "msv4") {
     writer = std::make_unique<Msv4Writer>(destination);
+  } else if (to_format == "uvh5") {
+    Uvh5WriterOptions uvh5_options;
+    if (!parse_compression(result["compression"].as<std::string>(), uvh5_options.compression)) {
+      std::cerr << "error: unknown --compression '" << result["compression"].as<std::string>()
+                << "' (expected none, zlib or lzf)\n";
+      return 1;
+    }
+    const std::uint32_t level = static_cast<std::uint32_t>(result["compression-level"].as<unsigned>());
+    if (level < 1 || level > 9) {
+      std::cerr << "error: --compression-level must be between 1 and 9\n";
+      return 1;
+    }
+    uvh5_options.deflate_level = level;
+    writer = std::make_unique<Uvh5Writer>(destination, uvh5_options);
   } else {
-    std::cerr << "error: unknown --to-format '" << to_format << "' (expected msv2 or msv4)\n";
+    std::cerr << "error: unknown --to-format '" << to_format << "' (expected msv2, msv4 or uvh5)\n";
     return 1;
   }
 

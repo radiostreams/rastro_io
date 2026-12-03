@@ -48,7 +48,7 @@ void convert_measurement_set(const MeasurementSetReader& reader, MeasurementSetW
       if (progress) {
         progress(tile_index, tile_count, tile);
       }
-      ++tile_index;
+      tile_index = tile_index + 1;
     }
   }
 
