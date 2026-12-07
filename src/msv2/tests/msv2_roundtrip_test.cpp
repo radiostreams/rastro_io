@@ -8,14 +8,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <iostream>
+#include <fmt/format.h>
 #include <string>
 #include <vector>
 
-#include "meas/measurement_set.hpp"
-#include "msv2/measurement_set.hpp"
-#include "msv2/msv2_reader.hpp"
-#include "msv2/msv2_writer.hpp"
+#include "rastro_io/measurement_set.hpp"
+#include "rastro_io/msv2/measurement_set.hpp"
+#include "rastro_io/msv2/msv2_reader.hpp"
+#include "rastro_io/msv2/msv2_writer.hpp"
 
 #include <casacore/casa/Arrays/Array.h>
 #include <casacore/casa/Arrays/IPosition.h>
@@ -28,7 +28,7 @@ std::int32_t g_failures = 0;
 
 void check(bool condition, const std::string& message) {
   if (!condition) {
-    std::cerr << "FAIL: " << message << "\n";
+    fmt::print(stderr, "FAIL: {}\n", message);
     g_failures = g_failures + 1;
   }
 }
@@ -146,9 +146,11 @@ int main() {
       casacore::Array<casacore::Complex> cell;
       col.get(0, cell);
       const casacore::IPosition shape = cell.shape();
-      std::cerr << "[single-row get] shape=(" << shape[0] << "," << shape[1]
-                << ") (0,0)=" << cell(casacore::IPosition(2, 0, 0)) << " (0,1)=" << cell(casacore::IPosition(2, 0, 1))
-                << " (1,0)=" << cell(casacore::IPosition(2, 1, 0)) << "\n";
+      const casacore::Complex c00 = cell(casacore::IPosition(2, 0, 0));
+      const casacore::Complex c01 = cell(casacore::IPosition(2, 0, 1));
+      const casacore::Complex c10 = cell(casacore::IPosition(2, 1, 0));
+      fmt::print(stderr, "[single-row get] shape=({},{}) (0,0)=({},{}) (0,1)=({},{}) (1,0)=({},{})\n", shape[0],
+                 shape[1], c00.real(), c00.imag(), c01.real(), c01.imag(), c10.real(), c10.imag());
     }
 
     rastro::Msv2Reader reader(root.string());
@@ -161,7 +163,8 @@ int main() {
           "polarisation types");
 
     for (std::size_t t = 0; t < layout.num_times; ++t) {
-      const rastro::VisibilityTile tile = reader.read_tile(t, 0, 1, layout.num_baselines);
+      const rastro::VisibilityTile tile =
+          reader.visibilities(xt::range(t, t + 1), xt::range(static_cast<std::size_t>(0), layout.num_baselines));
       for (std::size_t b = 0; b < layout.num_baselines; ++b) {
         check(std::abs(tile.time(0, b) - (layout.time(t) + 0.25)) < 1.0e-6, "time round-trip");
         check(std::abs(tile.exposure(0, b) - 8.0) < 1.0e-6, "exposure round-trip");
@@ -194,7 +197,8 @@ int main() {
     {
       rastro::Msv2Reader scalar_reader(scalar_root.string());
       for (std::size_t t = 0; t < layout.num_times; ++t) {
-        const rastro::VisibilityTile tile = scalar_reader.read_tile(t, 0, 1, layout.num_baselines);
+        const rastro::VisibilityTile tile = scalar_reader.visibilities(
+            xt::range(t, t + 1), xt::range(static_cast<std::size_t>(0), layout.num_baselines));
         for (std::size_t b = 0; b < layout.num_baselines; ++b) {
           for (std::size_t c = 0; c < layout.num_channels; ++c) {
             for (std::size_t p = 0; p < layout.num_correlations; ++p) {
@@ -207,16 +211,16 @@ int main() {
     }
     std::filesystem::remove_all(scalar_root);
   } catch (const std::exception& error) {
-    std::cerr << "FAIL: unexpected exception: " << error.what() << "\n";
+    fmt::print(stderr, "FAIL: unexpected exception: {}\n", error.what());
     g_failures = g_failures + 1;
   }
 
   std::filesystem::remove_all(root);
 
   if (g_failures == 0) {
-    std::cout << "msv2 round-trip test passed\n";
+    fmt::print("msv2 round-trip test passed\n");
     return 0;
   }
-  std::cerr << g_failures << " checks failed\n";
+  fmt::print(stderr, "{} checks failed\n", g_failures);
   return 1;
 }

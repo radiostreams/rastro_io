@@ -1,9 +1,10 @@
 #pragma once
 
-#include "meas/measurement_set.hpp"
-#include "msv4/zarr_io.hpp"
+#include "rastro_io/measurement_set.hpp"
+#include "rastro_io/properties.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace rastro {
@@ -28,29 +29,35 @@ enum class Msv4StringEncoding : std::uint8_t {
 /// Metadata is written once when `create` is called. Bulk visibility data is
 /// streamed tile by tile through `write_tile`, and each tile is written as a
 /// Zarr region so that the peak memory footprint is one tile plus one chunk.
-class Msv4Writer : public MeasurementSetWriter {
+///
+/// The Zarr store is kept out of this header by the pimpl.
+class Msv4Writer {
 public:
   explicit Msv4Writer(std::string root, Msv4StringEncoding strings = Msv4StringEncoding::Utf8);
+  ~Msv4Writer();
 
-  const std::string& root() const { return m_writer.root(); }
+  Msv4Writer(Msv4Writer&&) noexcept;
+  Msv4Writer& operator=(Msv4Writer&&) noexcept;
+  Msv4Writer(const Msv4Writer&) = delete;
+  Msv4Writer& operator=(const Msv4Writer&) = delete;
+
+  const std::string& root() const { return m_root; }
   const std::string& partition() const { return m_partition; }
 
-  void create(const MeasurementSetMetadata& metadata, const VisibilityLayout& layout) override;
-  void write_tile(const VisibilityTile& tile) override;
-  void finalize() override;
+  /// Create the destination store with the given metadata and geometry.
+  void create(const MeasurementSetMetadata& metadata, const VisibilityLayout& layout);
+
+  /// Write one tile of visibility data. Tiles may arrive in any order.
+  void write_tile(const VisibilityTile& tile);
+
+  /// Commit the store (write indexes, close files, ...).
+  void finalize();
 
 private:
-  ZarrWriter m_writer;
-  Msv4StringEncoding m_string_encoding = Msv4StringEncoding::Utf8;
+  struct Impl;
+  std::string m_root;
   std::string m_partition;
-  VisibilityLayout m_layout;
-  ZarrArrayInfo m_visibility;
-  ZarrArrayInfo m_flag;
-  ZarrArrayInfo m_weight;
-  ZarrArrayInfo m_uvw;
-  ZarrArrayInfo m_effective_integration_time;
-  ZarrArrayInfo m_time_centroid;
-  bool m_created = false;
+  std::unique_ptr<Impl> m_impl;
 };
 
 } // namespace rastro

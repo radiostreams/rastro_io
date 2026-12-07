@@ -1,9 +1,10 @@
-#include "measurement_set.hpp"
+#include "rastro_io/msv4/measurement_set.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <ostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -195,6 +196,12 @@ void print_msv4_summary(const std::string& path, std::ostream& out, bool verbose
       out << "\n";
     }
   }
+}
+
+std::string msv4_summary(const std::string& path, bool verbose) {
+  std::ostringstream out;
+  print_msv4_summary(path, out, verbose);
+  return out.str();
 }
 
 } // namespace rastro

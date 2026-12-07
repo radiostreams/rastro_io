@@ -1,4 +1,4 @@
-#include "uvh5_writer.hpp"
+#include "rastro_io/uvh5/uvh5_writer.hpp"
 
 #include "uvh5_io.hpp"
 
@@ -211,6 +211,10 @@ Uvh5Writer::Uvh5Writer(std::string path, Uvh5WriterOptions options)
     : m_path(std::move(path)), m_impl(std::make_unique<Impl>(m_path, options)) {}
 
 Uvh5Writer::~Uvh5Writer() = default;
+
+Uvh5Writer::Uvh5Writer(Uvh5Writer&&) noexcept = default;
+
+Uvh5Writer& Uvh5Writer::operator=(Uvh5Writer&&) noexcept = default;
 
 void Uvh5Writer::create(const MeasurementSetMetadata& metadata, const VisibilityLayout& layout) {
   if (layout.num_times == 0 || layout.num_baselines == 0 || layout.num_channels == 0 || layout.num_correlations == 0) {
@@ -503,16 +507,16 @@ void Uvh5Writer::write_tile(const VisibilityTile& tile) {
   }
 
   const std::size_t num_baselines = m_impl->layout.num_baselines;
-  const std::size_t num_channels = m_impl->num_channels;
-  const std::size_t num_correlations = m_impl->num_correlations;
   const std::size_t cells_per_time = num_baselines;
 
   const std::size_t num_times = tile.data.shape()[0];
   const std::size_t tile_baselines = tile.data.shape()[1];
+  const std::size_t num_channels = tile.data.shape()[2];
+  const std::size_t num_correlations = tile.data.shape()[3];
 
   for (std::size_t t = 0; t < num_times; ++t) {
     const std::size_t row = (tile.time_start + t) * cells_per_time + tile.baseline_start;
-    const std::vector<std::size_t> offset = {row, 0, 0};
+    const std::vector<std::size_t> offset = {row, tile.frequency_start, tile.polarization_start};
     const std::vector<std::size_t> count = {tile_baselines, num_channels, num_correlations};
     const std::size_t elements = tile_baselines * num_channels * num_correlations;
 

@@ -35,8 +35,18 @@ Nix/CMake build environment and the first `rastro` subcommands:
 - HDF5
 - [HighFive](https://github.com/BlueBrain/HighFive)
 - [cxxopts](https://github.com/jarro2783/cxxopts)
+- [xtensor](https://github.com/xtensor-stack/xtensor), [xtensor-io](https://github.com/xtensor-stack/xtensor-io) and
+  [xtl](https://github.com/xtensor-stack/xtl)
+- [tl-expected](https://github.com/TartanLlama/expected)
+- [fmt](https://github.com/fmtlib/fmt)
 
-All of them are provided by the Nix environment (see below).
+All of them are provided by the Nix environment (see below). Following
+[`misc/PACKAGING_GUIDELINES.md`](./misc/PACKAGING_GUIDELINES.md), dependencies
+that appear in the public API (xtensor, xtl, xtensor-io, tl-expected) resolve as
+external dependencies by default, found through `pkg-config` / `find_package`.
+Passing `-DRASTRO_IO_EXTERNAL_XTENSOR=OFF`, `-DRASTRO_IO_EXTERNAL_XTENSOR_IO=OFF`,
+`-DRASTRO_IO_EXTERNAL_XTL=OFF` or `-DRASTRO_IO_EXTERNAL_TL_EXPECTED=OFF` falls
+back to fetching the pinned upstream sources with CMake `FetchContent`.
 
 ## Building
 
@@ -49,11 +59,17 @@ cmake --build build
 ./build/src/cli/rastro help
 ```
 
-A legacy `nix-shell` environment is also available:
+The package can also be built directly, without creating a shell first:
 
 ```bash
-nix-shell
+nix build .#rastro_io
+./result/bin/rastro help
 ```
+
+The Nix expressions follow [`misc/PACKAGING_GUIDELINES.md`](./misc/PACKAGING_GUIDELINES.md):
+[`dependencies.nix`](./dependencies.nix) pins the dependencies,
+[`package.nix`](./package.nix) is the build recipe, and [`default.nix`](./default.nix)
+and [`flake.nix`](./flake.nix) are the non-flake and flake entry points.
 
 ### Without Nix
 
@@ -108,6 +124,35 @@ and MSv2 ⇄ UVH5 validation and imaging results on the SKA-Low dataset.
 Because only the main-table metadata and the small subtables are read, the
 command completes in well under a second with a constant, small memory
 footprint, independently of the file size.
+
+### Library API
+
+The public headers live under `include/rastro_io/`; private implementation
+details stay next to their sources under `src/`. A consumer only needs the
+`include/` directory on its include path and includes the format headers it
+uses, for example:
+
+```cpp
+#include "rastro_io/measurement_set.hpp"   // format-independent reader/writer
+#include "rastro_io/properties.hpp"        // metadata, layout and VisibilityTile
+#include "rastro_io/uvh5/uvh5_reader.hpp"  // UVH5 reader
+```
+
+A reader exposes its metadata and geometry once and then returns rectangular
+regions of the visibility grid as an xarray-compatible `VisibilityTile`:
+
+```cpp
+const rastro::VisibilityTile tile =
+    reader.visibilities(xt::range(0, 10),          // time
+                        xt::all(),                 // baseline
+                        xt::range(0, 64),          // frequency
+                        xt::all());                // polarization
+```
+
+Each argument is an `xt::range(start, stop)` or `xt::all()` (the default); the
+tile carries the requested `data`, `flag`, `weight` and `sigma` data variables
+along with the matching `time_coordinate`, `frequency` and `polarization`
+dimension coordinates (and `antenna1`/`antenna2` for the baseline axis).
 
 ## Tests
 

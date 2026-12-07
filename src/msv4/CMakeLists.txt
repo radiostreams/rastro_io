@@ -12,6 +12,8 @@ add_library(rastro_msv4
 
 target_include_directories(rastro_msv4
   PUBLIC
+    ${CMAKE_SOURCE_DIR}/include
+  PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
 
@@ -25,8 +27,6 @@ find_package(ZLIB REQUIRED)
 target_link_libraries(rastro_msv4
   PUBLIC
     rastro_meas
-    PkgConfig::XTENSOR
-    xtl
     nlohmann_json::nlohmann_json
     PkgConfig::BLOSC
     PkgConfig::ZSTD
@@ -37,12 +37,12 @@ target_link_libraries(rastro_msv4
 ## Integration test over a real MSv4 processing set. Enable it by pointing
 ## RASTRO_MSV4_DATASET at a `.ps.zarr` directory at configure time.
 add_executable(rastro_msv4_reader_test tests/msv4_reader_test.cpp)
-target_link_libraries(rastro_msv4_reader_test PRIVATE rastro_msv4)
+target_link_libraries(rastro_msv4_reader_test PRIVATE rastro_msv4 rastro_fmt)
 target_compile_options(rastro_msv4_reader_test PRIVATE ${RASTRO_COMMON_FLAGS})
 
 ## Self-contained round-trip test for the Zarr reader/writer.
 add_executable(rastro_zarr_io_test tests/zarr_io_test.cpp)
-target_link_libraries(rastro_zarr_io_test PRIVATE rastro_msv4)
+target_link_libraries(rastro_zarr_io_test PRIVATE rastro_msv4 rastro_fmt)
 target_compile_options(rastro_zarr_io_test PRIVATE ${RASTRO_COMMON_FLAGS})
 add_test(NAME rastro_zarr_io COMMAND rastro_zarr_io_test)
 
@@ -55,6 +55,6 @@ endif()
 
 ## Self-contained MSv4 writer/reader round-trip test.
 add_executable(rastro_msv4_roundtrip_test tests/msv4_roundtrip_test.cpp)
-target_link_libraries(rastro_msv4_roundtrip_test PRIVATE rastro_msv4)
+target_link_libraries(rastro_msv4_roundtrip_test PRIVATE rastro_msv4 rastro_fmt)
 target_compile_options(rastro_msv4_roundtrip_test PRIVATE ${RASTRO_COMMON_FLAGS})
 add_test(NAME rastro_msv4_roundtrip COMMAND rastro_msv4_roundtrip_test)

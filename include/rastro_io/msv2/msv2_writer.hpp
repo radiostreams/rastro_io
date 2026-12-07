@@ -1,6 +1,7 @@
 #pragma once
 
-#include "meas/measurement_set.hpp"
+#include "rastro_io/measurement_set.hpp"
+#include "rastro_io/properties.hpp"
 
 #include <bitset>
 #include <cstddef>
@@ -15,19 +16,28 @@ namespace rastro {
 /// The main table and its subtables are created in `create`. Bulk visibility
 /// data is appended tile by tile in `write_tile`, so the peak memory footprint
 /// is one tile.
-class Msv2Writer : public MeasurementSetWriter {
+///
+/// casacore is kept out of this header by the pimpl.
+class Msv2Writer {
 public:
   explicit Msv2Writer(std::string path);
-  ~Msv2Writer() override;
+  ~Msv2Writer();
 
+  Msv2Writer(Msv2Writer&&) noexcept;
+  Msv2Writer& operator=(Msv2Writer&&) noexcept;
   Msv2Writer(const Msv2Writer&) = delete;
   Msv2Writer& operator=(const Msv2Writer&) = delete;
 
   const std::string& path() const { return m_path; }
 
-  void create(const MeasurementSetMetadata& metadata, const VisibilityLayout& layout) override;
-  void write_tile(const VisibilityTile& tile) override;
-  void finalize() override;
+  /// Create the destination store with the given metadata and geometry.
+  void create(const MeasurementSetMetadata& metadata, const VisibilityLayout& layout);
+
+  /// Write one tile of visibility data. Tiles may arrive in any order.
+  void write_tile(const VisibilityTile& tile);
+
+  /// Commit the store (write indexes, close files, ...).
+  void finalize();
 
 private:
   struct Impl;

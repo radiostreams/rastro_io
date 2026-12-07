@@ -5,15 +5,15 @@
 #include <cmath>
 #include <complex>
 #include <cstdlib>
-#include <iostream>
+#include <fmt/format.h>
 #include <string>
 
-#include "msv4/measurement_set.hpp"
+#include "rastro_io/msv4/measurement_set.hpp"
 
 namespace {
 
 int fail(const std::string& message) {
-  std::cerr << "FAIL: " << message << "\n";
+  fmt::print(stderr, "FAIL: {}\n", message);
   return 1;
 }
 
@@ -21,7 +21,7 @@ int fail(const std::string& message) {
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::cerr << "usage: rastro_msv4_reader_test <processing_set.zarr>\n";
+    fmt::print(stderr, "usage: rastro_msv4_reader_test <processing_set.zarr>\n");
     return 2;
   }
 
@@ -83,8 +83,8 @@ int main(int argc, char** argv) {
       return fail("polarization is empty");
     }
 
-    std::cout << "MSv4 reader test passed: " << ps.partitions().front() << " shape=(" << shape[0] << "," << shape[1]
-              << "," << shape[2] << "," << shape[3] << ") |sum|=" << magnitude << "\n";
+    fmt::print("MSv4 reader test passed: {} shape=({},{},{},{}) |sum|={}\n", ps.partitions().front(), shape[0],
+               shape[1], shape[2], shape[3], magnitude);
     return 0;
   } catch (const std::exception& error) {
     return fail(error.what());

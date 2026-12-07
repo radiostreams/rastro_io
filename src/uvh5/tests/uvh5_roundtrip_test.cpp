@@ -9,16 +9,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <iostream>
+#include <fmt/format.h>
 #include <string>
 #include <vector>
 
 #include <highfive/highfive.hpp>
 
-#include "meas/measurement_set.hpp"
-#include "uvh5/measurement_set.hpp"
-#include "uvh5/uvh5_reader.hpp"
-#include "uvh5/uvh5_writer.hpp"
+#include "rastro_io/measurement_set.hpp"
+#include "rastro_io/uvh5/measurement_set.hpp"
+#include "rastro_io/uvh5/uvh5_reader.hpp"
+#include "rastro_io/uvh5/uvh5_writer.hpp"
 
 namespace {
 
@@ -26,7 +26,7 @@ std::int32_t g_failures = 0;
 
 void check(bool condition, const std::string& message) {
   if (!condition) {
-    std::cerr << "FAIL: " << message << "\n";
+    fmt::print(stderr, "FAIL: {}\n", message);
     g_failures = g_failures + 1;
   }
 }
@@ -151,7 +151,8 @@ void verify(const std::filesystem::path& path, const rastro::VisibilityLayout& l
   check(reader.metadata().spectral_window.frequency.size() == layout.num_channels, "frequency round-trip");
 
   for (std::size_t t = 0; t < layout.num_times; ++t) {
-    const rastro::VisibilityTile tile = reader.read_tile(t, 0, 1, layout.num_baselines);
+    const rastro::VisibilityTile tile =
+        reader.visibilities(xt::range(t, t + 1), xt::range(static_cast<std::size_t>(0), layout.num_baselines));
     for (std::size_t b = 0; b < layout.num_baselines; ++b) {
       check(std::abs(tile.time(0, b) - (layout.time(t) + 0.25)) < 1.0e-3, "time round-trip");
       check(std::abs(tile.uvw(0, b, 1) - static_cast<double>(b)) < 1.0e-9, "uvw round-trip");
@@ -196,14 +197,14 @@ int main() {
       std::filesystem::remove(path);
     }
   } catch (const std::exception& error) {
-    std::cerr << "FAIL: unexpected exception: " << error.what() << "\n";
+    fmt::print(stderr, "FAIL: unexpected exception: {}\n", error.what());
     g_failures = g_failures + 1;
   }
 
   if (g_failures == 0) {
-    std::cout << "uvh5 round-trip test passed\n";
+    fmt::print("uvh5 round-trip test passed\n");
     return 0;
   }
-  std::cerr << g_failures << " checks failed\n";
+  fmt::print(stderr, "{} checks failed\n", g_failures);
   return 1;
 }

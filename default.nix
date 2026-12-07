@@ -1,79 +1,34 @@
+# Non-flake entry point for rastro-io (see misc/PACKAGING_GUIDELINES.md).
+#
+#   nix-build . -A rastro_io
+#   nix build -f . rastro_io
+#
+# It returns the nixpkgs package collection with the locally defined package
+# added on top, so every nixpkgs package stays reachable from the same entry
+# point (`nix-build . -A hello` also works).
+#
+# `nixpkgs` and `astro-nix` are optional: dependencies.nix falls back to its
+# pinned revisions when they are omitted. Pass `pkgs` (an already imported
+# package set) to keep the caller's overlays and configuration.
 {
-  # System to build for. The flake passes this explicitly.
-  system,
-
-  # nixpkgs for the given system.
-  pkgs,
-
-  # astro-nix package set for the given system. Provides casacore, which is not
-  # part of nixpkgs 25.11.
-  astro-pkgs,
+  nixpkgs ? null,
+  astro-nix ? null,
+  system ? builtins.currentSystem,
+  pkgs ? null,
 }:
-
 let
-  # The MSv4 Zarr layer is implemented from scratch in src/msv4/zarr_io.cpp and
-  # only depends on xtensor (multi-dimensional arrays), nlohmann_json (metadata
-  # parsing) and the compression libraries supported by Zarr (Blosc, Zstandard,
-  # zlib and LZ4).
-  #
-  # Dependencies provided by astro-nix (casacore, ...).
-  #
-  # HighFive is overridden to its latest upstream release (3.3.0); the version
-  # shipped by nixpkgs 25.11 is older.
-  buildInputs =
-    (with pkgs; [
-      (highfive.overrideAttrs (old: rec {
-        version = "3.3.0";
-        src = fetchFromGitHub {
-          owner = "highfive-devs";
-          repo = "highfive";
-          rev = "v${version}";
-          hash = "sha256-BuDvoQgMdZIDHYwXqigM78DQ+WtT+K0FdXERMUjmXc0=";
-        };
-      }))
-      hdf5
-      cxxopts
-    ])
-    ++ [
-      astro-pkgs.casacore
-      pkgs.xtensor
-      pkgs.xtl
-      pkgs.nlohmann_json
-      pkgs.c-blosc
-      pkgs.zstd
-      pkgs.zlib
-      pkgs.lz4
-    ];
+  args =
+    { inherit system; }
+    // (if nixpkgs == null then { } else { inherit nixpkgs; })
+    // (if astro-nix == null then { } else { inherit astro-nix; })
+    // (if pkgs == null then { } else { inherit pkgs; });
 
-  nativeBuildInputs = with pkgs; [
-    cmake
-    ninja
-    gcc
-    clang-tools
-    pkg-config
-  ];
+  dependencies = import ./dependencies.nix args;
+
+  rastro_io = dependencies.pkgs.callPackage ./package.nix dependencies.overrides;
 in
-{
-  rastro_io = pkgs.stdenv.mkDerivation {
-    pname = "rastro-io";
-    version = "0.1.0";
-
-    src = pkgs.lib.cleanSourceWith {
-      src = ./.;
-      filter =
-        path: type:
-        let
-          base = baseNameOf (toString path);
-        in
-          base != "build" && !(pkgs.lib.hasPrefix "build-" base) && base != "result";
-    };
-
-    inherit nativeBuildInputs buildInputs;
-
-    cmakeFlags = [ "-DCMAKE_BUILD_TYPE=RelWithDebInfo" ];
-  };
-
-  devShell = pkgs.mkShell {
-    packages = nativeBuildInputs ++ buildInputs;
-  };
+dependencies.pkgs
+// {
+  inherit rastro_io;
+  default = rastro_io;
 }

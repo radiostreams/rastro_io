@@ -1,16 +1,15 @@
 #pragma once
 
-#include "measurement_set_format.hpp"
+#include "rastro_io/measurement_set_format.hpp"
 
 #include <cstddef>
-#include <iosfwd>
 #include <map>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include "zarr_io.hpp"
+#include "rastro_io/msv4/zarr_io.hpp"
 
 namespace rastro {
 
@@ -113,20 +112,18 @@ double frequency_channel_width(const ZarrArrayInfo& frequency);
 /// Returns true when `path` is a readable MSv4 processing set.
 bool is_msv4_processing_set(const std::string& path);
 
-/// Print a metadata summary of an MSv4 processing set.
+/// Render a metadata summary of an MSv4 processing set as a string.
 ///
-/// The output mirrors `print_msv2_summary`. Only array metadata and the small
+/// The output mirrors `msv2_summary`. Only array metadata and the small
 /// coordinate/sub-dataset arrays are read; the bulk visibility data is never
 /// touched.
-void print_msv4_summary(const std::string& path, std::ostream& out, bool verbose = false);
+std::string msv4_summary(const std::string& path, bool verbose = false);
 
 /// MSv4 adapter for the `MeasurementSetFormat` concept. This is the only
 /// surface the front-end needs; no MSv4 reader details leak into MSv2.
 struct MeasurementSetV4Format {
   static bool detect(const std::string& path) { return is_msv4_processing_set(path); }
-  static void summary(const std::string& path, std::ostream& out, bool verbose) {
-    print_msv4_summary(path, out, verbose);
-  }
+  static std::string summary(const std::string& path, bool verbose) { return msv4_summary(path, verbose); }
 };
 
 static_assert(MeasurementSetFormat<MeasurementSetV4Format>);

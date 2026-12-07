@@ -5,14 +5,15 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
-#include <iostream>
+
+#include <fmt/format.h>
 #include <string>
 #include <vector>
 
-#include "msv4/zarr_io.hpp"
+#include "rastro_io/msv4/zarr_io.hpp"
 #include "xtensor/containers/xarray.hpp"
 
 namespace {
@@ -21,7 +22,7 @@ std::int32_t g_failures = 0;
 
 void check(bool condition, const std::string& message) {
   if (!condition) {
-    std::cerr << "FAIL: " << message << "\n";
+    fmt::print(stderr, "FAIL: {}\n", message);
     g_failures = g_failures + 1;
   }
 }
@@ -235,11 +236,21 @@ void test_string_roundtrip(const std::string& root) {
   check(read_vlen == vlen_values, "vlen-utf8 string round-trip");
 
   // On disk the array must use the registered `string` data type + `vlen-utf8` codec.
-  nlohmann::json metadata;
+  std::string metadata_text;
   {
-    std::ifstream stream(root + "/vlen_strings/zarr.json");
-    stream >> metadata;
+    std::FILE* file = std::fopen((root + "/vlen_strings/zarr.json").c_str(), "rb");
+    if (file != nullptr) {
+      std::fseek(file, 0, SEEK_END);
+      const long size = std::ftell(file);
+      std::fseek(file, 0, SEEK_SET);
+      if (size > 0) {
+        metadata_text.resize(static_cast<std::size_t>(size));
+        metadata_text.resize(std::fread(metadata_text.data(), 1, metadata_text.size(), file));
+      }
+      std::fclose(file);
+    }
   }
+  const nlohmann::json metadata = nlohmann::json::parse(metadata_text);
   check(metadata["data_type"] == "string", "vlen array uses the `string` data type");
   bool has_vlen_codec = false;
   for (const auto& codec : metadata["codecs"]) {
@@ -290,9 +301,9 @@ int main() {
   std::filesystem::remove_all(root);
 
   if (g_failures == 0) {
-    std::cout << "zarr_io test passed\n";
+    fmt::print("zarr_io test passed\n");
     return 0;
   }
-  std::cerr << g_failures << " checks failed\n";
+  fmt::print(stderr, "{} checks failed\n", g_failures);
   return 1;
 }

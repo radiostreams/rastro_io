@@ -1,4 +1,4 @@
-#include "uvh5_reader.hpp"
+#include "rastro_io/uvh5/uvh5_reader.hpp"
 
 #include "uvh5_io.hpp"
 
@@ -232,6 +232,15 @@ Uvh5Reader::Uvh5Reader(const std::string& path) : m_impl(std::make_unique<Impl>(
     }
   }
 
+  // The header scalars `Nfreqs`/`Npols` are advisory: derive the grid extents
+  // from the arrays actually parsed so the dimension coordinates and the
+  // visibility data can never disagree (unrecognised AIPS codes are dropped).
+  m_impl->num_channels = m_metadata.spectral_window.frequency.size();
+  m_impl->num_correlations = m_metadata.polarization.correlation_type.size();
+  if (m_impl->num_channels == 0 || m_impl->num_correlations == 0) {
+    throw std::runtime_error(path + " is not a supported UVH5 file (empty frequency or polarisation axis)");
+  }
+
   // ---- Antennas ---------------------------------------------------------
   std::map<std::int32_t, std::int32_t> antenna_number_to_index;
   {
@@ -410,16 +419,46 @@ Uvh5Reader::Uvh5Reader(const std::string& path) : m_impl(std::make_unique<Impl>(
 
 Uvh5Reader::~Uvh5Reader() = default;
 
-VisibilityTile Uvh5Reader::read_tile(std::size_t time_start, std::size_t baseline_start, std::size_t num_times,
-                                     std::size_t num_baselines) const {
+Uvh5Reader::Uvh5Reader(Uvh5Reader&&) noexcept = default;
+
+Uvh5Reader& Uvh5Reader::operator=(Uvh5Reader&&) noexcept = default;
+
+VisibilityTile Uvh5Reader::read_region(const VisibilityRegion& region) const {
   Impl& impl = *m_impl;
-  const std::size_t channels = impl.num_channels;
-  const std::size_t correlations = impl.num_correlations;
+  const std::size_t time_start = region.time_start;
+  const std::size_t baseline_start = region.baseline_start;
+  const std::size_t num_times = region.num_times;
+  const std::size_t num_baselines = region.num_baselines;
+  const std::size_t channels = region.num_channels;
+  const std::size_t correlations = region.num_correlations;
+  const std::size_t freq_start = region.frequency_start;
+  const std::size_t pol_start = region.polarization_start;
   const std::size_t cell_size = channels * correlations;
 
   VisibilityTile tile;
   tile.time_start = time_start;
   tile.baseline_start = baseline_start;
+  tile.frequency_start = freq_start;
+  tile.polarization_start = pol_start;
+
+  tile.time_coordinate = xt::xarray<double>::from_shape({num_times});
+  for (std::size_t t = 0; t < num_times; ++t) {
+    tile.time_coordinate(t) = m_layout.time(time_start + t);
+  }
+  tile.antenna1 = xt::xarray<std::int32_t>::from_shape({num_baselines});
+  tile.antenna2 = xt::xarray<std::int32_t>::from_shape({num_baselines});
+  for (std::size_t b = 0; b < num_baselines; ++b) {
+    tile.antenna1(b) = m_layout.baseline_antenna1(baseline_start + b);
+    tile.antenna2(b) = m_layout.baseline_antenna2(baseline_start + b);
+  }
+  tile.frequency = xt::xarray<double>::from_shape({channels});
+  for (std::size_t c = 0; c < channels; ++c) {
+    tile.frequency(c) = m_metadata.spectral_window.frequency(freq_start + c);
+  }
+  tile.polarization.assign(m_metadata.polarization.correlation_type.begin() + static_cast<std::ptrdiff_t>(pol_start),
+                           m_metadata.polarization.correlation_type.begin() +
+                               static_cast<std::ptrdiff_t>(pol_start + correlations));
+
   tile.time = xt::xarray<double>::from_shape({num_times, num_baselines});
   tile.uvw = xt::xarray<double>::from_shape({num_times, num_baselines, 3});
   tile.exposure = xt::xarray<double>::from_shape({num_times, num_baselines});
@@ -463,7 +502,7 @@ VisibilityTile Uvh5Reader::read_tile(std::size_t time_start, std::size_t baselin
     if (length == 0) {
       return;
     }
-    const std::vector<std::size_t> offset = {row, 0, 0};
+    const std::vector<std::size_t> offset = {row, freq_start, pol_start};
     const std::vector<std::size_t> count = {length, channels, correlations};
 
     std::vector<ComplexSample> data(length * cell_size);

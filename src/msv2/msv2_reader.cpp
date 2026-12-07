@@ -1,4 +1,4 @@
-#include "msv2_reader.hpp"
+#include "rastro_io/msv2/msv2_reader.hpp"
 
 #include <algorithm>
 #include <bitset>
@@ -415,13 +415,21 @@ Msv2Reader::Msv2Reader(const std::string& path) : m_impl(std::make_unique<Impl>(
 
 Msv2Reader::~Msv2Reader() = default;
 
+Msv2Reader::Msv2Reader(Msv2Reader&&) noexcept = default;
+
+Msv2Reader& Msv2Reader::operator=(Msv2Reader&&) noexcept = default;
+
 /// Copy a 2-D casacore cell into a tile at `(t, b)`.
 ///
 /// MSv2 array cells may be laid out as `(nchan, ncorr)` or as the older
 /// `(ncorr, nchan)` convention; both are handled by inspecting the cell shape.
+/// Only the `[freq_start, freq_start + num_freq)` channels and
+/// `[pol_start, pol_start + num_pol)` correlations are copied, so a reader can
+/// request a sub-band without materialising the whole cell.
 template <class T>
 void copy_cell_2d(casacore::Array<T>& cell, xt::xarray<T>& target, std::size_t t, std::size_t b, std::size_t nchan,
-                  std::size_t ncorr) {
+                  std::size_t ncorr, std::size_t freq_start, std::size_t num_freq, std::size_t pol_start,
+                  std::size_t num_pol) {
   const casacore::IPosition shape = cell.shape();
   if (shape.size() != 2) {
     throw std::runtime_error("unexpected array cell rank in MSv2 reader");
@@ -430,15 +438,17 @@ void copy_cell_2d(casacore::Array<T>& cell, xt::xarray<T>& target, std::size_t t
   const T* storage = cell.getStorage(deleteIt);
   const std::size_t first = static_cast<std::size_t>(shape[0]);
   if (first == nchan) {
-    for (std::size_t c = 0; c < nchan; ++c) {
-      for (std::size_t p = 0; p < ncorr; ++p) {
-        target(t, b, c, p) = storage[c + nchan * p];
+    for (std::size_t c = 0; c < num_freq; ++c) {
+      const std::size_t global_c = freq_start + c;
+      for (std::size_t p = 0; p < num_pol; ++p) {
+        target(t, b, c, p) = storage[global_c + nchan * (pol_start + p)];
       }
     }
   } else if (first == ncorr) {
-    for (std::size_t c = 0; c < nchan; ++c) {
-      for (std::size_t p = 0; p < ncorr; ++p) {
-        target(t, b, c, p) = storage[p + ncorr * c];
+    for (std::size_t c = 0; c < num_freq; ++c) {
+      const std::size_t global_c = freq_start + c;
+      for (std::size_t p = 0; p < num_pol; ++p) {
+        target(t, b, c, p) = storage[(pol_start + p) + ncorr * global_c];
       }
     }
   } else {
@@ -458,12 +468,39 @@ void copy_cell_1d(casacore::Array<T>& cell, xt::xarray<T>& target, std::size_t t
   cell.freeStorage(storage, deleteIt);
 }
 
-VisibilityTile Msv2Reader::read_tile(std::size_t time_start, std::size_t baseline_start, std::size_t num_times,
-                                     std::size_t num_baselines) const {
+VisibilityTile Msv2Reader::read_region(const VisibilityRegion& region) const {
   const casacore::MeasurementSet& ms = m_impl->ms;
+  const std::size_t time_start = region.time_start;
+  const std::size_t baseline_start = region.baseline_start;
+  const std::size_t num_times = region.num_times;
+  const std::size_t num_baselines = region.num_baselines;
+  const std::size_t freq_start = region.frequency_start;
+  const std::size_t num_freq = region.num_channels;
+  const std::size_t pol_start = region.polarization_start;
+  const std::size_t num_pol = region.num_correlations;
   VisibilityTile tile;
   tile.time_start = time_start;
   tile.baseline_start = baseline_start;
+  tile.frequency_start = freq_start;
+  tile.polarization_start = pol_start;
+
+  tile.time_coordinate = xt::xarray<double>::from_shape({num_times});
+  for (std::size_t t = 0; t < num_times; ++t) {
+    tile.time_coordinate(t) = m_layout.time(time_start + t);
+  }
+  tile.antenna1 = xt::xarray<std::int32_t>::from_shape({num_baselines});
+  tile.antenna2 = xt::xarray<std::int32_t>::from_shape({num_baselines});
+  for (std::size_t b = 0; b < num_baselines; ++b) {
+    tile.antenna1(b) = m_layout.baseline_antenna1(baseline_start + b);
+    tile.antenna2(b) = m_layout.baseline_antenna2(baseline_start + b);
+  }
+  tile.frequency = xt::xarray<double>::from_shape({num_freq});
+  for (std::size_t c = 0; c < num_freq; ++c) {
+    tile.frequency(c) = m_metadata.spectral_window.frequency(freq_start + c);
+  }
+  tile.polarization.assign(m_metadata.polarization.correlation_type.begin() + static_cast<std::ptrdiff_t>(pol_start),
+                           m_metadata.polarization.correlation_type.begin() +
+                               static_cast<std::ptrdiff_t>(pol_start + num_pol));
 
   tile.time = xt::xarray<double>::from_shape({num_times, num_baselines});
   tile.uvw = xt::xarray<double>::from_shape({num_times, num_baselines, 3});
@@ -472,11 +509,9 @@ VisibilityTile Msv2Reader::read_tile(std::size_t time_start, std::size_t baselin
   tile.time_centroid = xt::xarray<double>::from_shape({num_times, num_baselines});
   tile.scan_number = xt::xarray<std::int32_t>::from_shape({num_times, num_baselines});
   tile.field_id = xt::xarray<std::int32_t>::from_shape({num_times, num_baselines});
-  tile.data =
-      xt::xarray<ComplexSample>::from_shape({num_times, num_baselines, m_impl->num_channels, m_impl->num_correlations});
-  tile.flag = xt::xarray<bool>::from_shape({num_times, num_baselines, m_impl->num_channels, m_impl->num_correlations});
-  tile.weight =
-      xt::xarray<float>::from_shape({num_times, num_baselines, m_impl->num_channels, m_impl->num_correlations});
+  tile.data = xt::xarray<ComplexSample>::from_shape({num_times, num_baselines, num_freq, num_pol});
+  tile.flag = xt::xarray<bool>::from_shape({num_times, num_baselines, num_freq, num_pol});
+  tile.weight = xt::xarray<float>::from_shape({num_times, num_baselines, num_freq, num_pol});
   std::fill(tile.exposure.begin(), tile.exposure.end(), 0.0);
   std::fill(tile.interval.begin(), tile.interval.end(), 0.0);
   std::fill(tile.scan_number.begin(), tile.scan_number.end(), -1);
@@ -539,21 +574,24 @@ VisibilityTile Msv2Reader::read_tile(std::size_t time_start, std::size_t baselin
       const casacore::rownr_t row = row_numbers[i];
 
       data_column.get(row, data_cell);
-      copy_cell_2d(data_cell, tile.data, t, b, m_impl->num_channels, m_impl->num_correlations);
+      copy_cell_2d(data_cell, tile.data, t, b, m_impl->num_channels, m_impl->num_correlations, freq_start, num_freq,
+                   pol_start, num_pol);
       if (flag_column) {
         flag_column->get(row, flag_cell);
-        copy_cell_2d(flag_cell, tile.flag, t, b, m_impl->num_channels, m_impl->num_correlations);
+        copy_cell_2d(flag_cell, tile.flag, t, b, m_impl->num_channels, m_impl->num_correlations, freq_start, num_freq,
+                     pol_start, num_pol);
       }
       if (weight_spectrum_column) {
         weight_spectrum_column->get(row, weight_spectrum_cell);
-        copy_cell_2d(weight_spectrum_cell, tile.weight, t, b, m_impl->num_channels, m_impl->num_correlations);
+        copy_cell_2d(weight_spectrum_cell, tile.weight, t, b, m_impl->num_channels, m_impl->num_correlations,
+                     freq_start, num_freq, pol_start, num_pol);
       } else if (weight_column) {
         weight_column->get(row, weight_cell);
         bool deleteIt = false;
         const casacore::Float* storage = weight_cell.getStorage(deleteIt);
-        for (std::size_t c = 0; c < m_impl->num_channels; ++c) {
-          for (std::size_t p = 0; p < m_impl->num_correlations; ++p) {
-            tile.weight(t, b, c, p) = storage[p];
+        for (std::size_t c = 0; c < num_freq; ++c) {
+          for (std::size_t p = 0; p < num_pol; ++p) {
+            tile.weight(t, b, c, p) = storage[pol_start + p];
           }
         }
         weight_cell.freeStorage(storage, deleteIt);
