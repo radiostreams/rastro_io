@@ -181,3 +181,6 @@ else()
 endif()
 
 add_subdirectory(src)
+
+## Small API usage examples (built, not installed).
+add_subdirectory(examples)
