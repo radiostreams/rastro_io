@@ -1,4 +1,4 @@
-#include "measurement_set.hpp"
+#include "rastro_io/msv2/measurement_set.hpp"
 
 #include <casacore/casa/Arrays/Array.h>
 #include <casacore/casa/Arrays/IPosition.h>
@@ -32,6 +32,7 @@
 
 #include <iomanip>
 #include <ostream>
+#include <sstream>
 #include <string>
 
 namespace rastro {
@@ -299,6 +300,12 @@ void print_msv2_summary(const std::string& path, std::ostream& out, bool verbose
   if (verbose) {
     print_history(ms, out);
   }
+}
+
+std::string msv2_summary(const std::string& path, bool verbose) {
+  std::ostringstream out;
+  print_msv2_summary(path, out, verbose);
+  return out.str();
 }
 
 } // namespace rastro

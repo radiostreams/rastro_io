@@ -21,18 +21,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <iostream>
+#include <fmt/format.h>
+
 #include <memory>
 #include <string>
 #include <vector>
 
-#include "meas/measurement_set.hpp"
-#include "msv2/msv2_reader.hpp"
-#include "msv2/msv2_writer.hpp"
-#include "msv4/msv4_reader.hpp"
-#include "msv4/msv4_writer.hpp"
-#include "uvh5/uvh5_reader.hpp"
-#include "uvh5/uvh5_writer.hpp"
+#include "rastro_io/dataset.hpp"
 
 namespace {
 
@@ -72,7 +67,7 @@ std::int32_t g_failures = 0;
 
 void check(bool condition, const std::string& message) {
   if (!condition) {
-    std::cerr << "FAIL: " << message << "\n";
+    fmt::print(stderr, "FAIL: {}\n", message);
     g_failures = g_failures + 1;
   }
 }
@@ -239,8 +234,10 @@ void compare_tiles(const MeasurementSetReader& origin, const MeasurementSetReade
                    const VisibilityLayout& layout, double time_epsilon, const std::string& label) {
   for (std::size_t t = 0; t < layout.num_times; ++t) {
     const std::string tile_label = label + ".tile[" + std::to_string(t) + "]";
-    const VisibilityTile origin_tile = origin.read_tile(t, 0, 1, layout.num_baselines);
-    const VisibilityTile candidate_tile = candidate.read_tile(t, 0, 1, layout.num_baselines);
+    const VisibilityTile origin_tile =
+        visibilities(origin, xt::range(t, t + 1), xt::range(static_cast<std::size_t>(0), layout.num_baselines));
+    const VisibilityTile candidate_tile =
+        visibilities(candidate, xt::range(t, t + 1), xt::range(static_cast<std::size_t>(0), layout.num_baselines));
 
     compare_numeric(origin_tile.time, candidate_tile.time, time_epsilon, tile_label + ".time");
     compare_numeric(origin_tile.time_centroid, candidate_tile.time_centroid, time_epsilon,
@@ -280,28 +277,28 @@ const char* to_string(TargetFormat format) {
   return "unknown";
 }
 
-std::unique_ptr<MeasurementSetWriter> make_writer(TargetFormat format, const std::string& path) {
+MeasurementSetWriter make_writer(TargetFormat format, const std::string& path) {
   switch (format) {
   case TargetFormat::Msv2:
-    return std::make_unique<Msv2Writer>(path);
+    return MeasurementSetWriter{std::in_place_type<Msv2Writer>, path};
   case TargetFormat::Msv4:
-    return std::make_unique<Msv4Writer>(path);
+    return MeasurementSetWriter{std::in_place_type<Msv4Writer>, path};
   case TargetFormat::Uvh5:
-    return std::make_unique<Uvh5Writer>(path);
+    return MeasurementSetWriter{std::in_place_type<Uvh5Writer>, path};
   }
-  return nullptr;
+  return MeasurementSetWriter{std::in_place_type<Msv2Writer>, path};
 }
 
-std::unique_ptr<MeasurementSetReader> make_reader(TargetFormat format, const std::string& path) {
+MeasurementSetReader make_reader(TargetFormat format, const std::string& path) {
   switch (format) {
   case TargetFormat::Msv2:
-    return std::make_unique<Msv2Reader>(path);
+    return MeasurementSetReader{std::in_place_type<Msv2Reader>, path};
   case TargetFormat::Msv4:
-    return std::make_unique<Msv4Reader>(path);
+    return MeasurementSetReader{std::in_place_type<Msv4Reader>, path};
   case TargetFormat::Uvh5:
-    return std::make_unique<Uvh5Reader>(path);
+    return MeasurementSetReader{std::in_place_type<Uvh5Reader>, path};
   }
-  return nullptr;
+  return MeasurementSetReader{std::in_place_type<Msv2Reader>, path};
 }
 
 std::filesystem::path output_path(TargetFormat format) {
@@ -337,19 +334,19 @@ bool parse_format(const std::string& value, TargetFormat& format) {
 
 int main(int argc, char** argv) {
   if (argc != 2) {
-    std::cerr << "usage: rastro_format_roundtrip_test <msv2|msv4|uvh5>\n";
+    fmt::print(stderr, "usage: rastro_format_roundtrip_test <msv2|msv4|uvh5>\n");
     return 2;
   }
 
   TargetFormat format = TargetFormat::Msv2;
   if (!parse_format(argv[1], format)) {
-    std::cerr << "error: unknown format '" << argv[1] << "'\n";
+    fmt::print(stderr, "error: unknown format '{}'\n", argv[1]);
     return 2;
   }
 
   const std::filesystem::path test_data = std::filesystem::path(k_test_data_dir) / "ska_low_visibility_subset.ms";
   if (!std::filesystem::exists(test_data)) {
-    std::cerr << "error: test dataset is missing: " << test_data << "\n";
+    fmt::print(stderr, "error: test dataset is missing: {}\n", test_data.string());
     return 2;
   }
 
@@ -357,31 +354,31 @@ int main(int argc, char** argv) {
   std::filesystem::remove_all(output);
 
   try {
-    const Msv2Reader origin(test_data.string());
+    const MeasurementSetReader origin = make_reader(TargetFormat::Msv2, test_data.string());
 
     {
-      const std::unique_ptr<MeasurementSetWriter> writer = make_writer(format, output.string());
-      convert_measurement_set(origin, *writer);
+      MeasurementSetWriter writer = make_writer(format, output.string());
+      convert_measurement_set(origin, writer);
     }
 
-    const std::unique_ptr<MeasurementSetReader> candidate = make_reader(format, output.string());
+    const MeasurementSetReader candidate = make_reader(format, output.string());
     const std::string label = std::string("msv2->") + to_string(format);
     const double time_epsilon = format == TargetFormat::Uvh5 ? k_julian_time_epsilon : k_time_epsilon;
 
-    compare_layout(origin.layout(), candidate->layout(), time_epsilon, label + ".layout");
-    compare_metadata(origin.metadata(), candidate->metadata(), format, label + ".metadata");
-    compare_tiles(origin, *candidate, origin.layout(), time_epsilon, label);
+    compare_layout(layout(origin), layout(candidate), time_epsilon, label + ".layout");
+    compare_metadata(metadata(origin), metadata(candidate), format, label + ".metadata");
+    compare_tiles(origin, candidate, layout(origin), time_epsilon, label);
   } catch (const std::exception& error) {
-    std::cerr << "FAIL: unexpected exception: " << error.what() << "\n";
+    fmt::print(stderr, "FAIL: unexpected exception: {}\n", error.what());
     g_failures = g_failures + 1;
   }
 
   std::filesystem::remove_all(output);
 
   if (g_failures == 0) {
-    std::cout << "round-trip msv2 -> " << to_string(format) << " passed\n";
+    fmt::print("round-trip msv2 -> {} passed\n", to_string(format));
     return 0;
   }
-  std::cerr << g_failures << " checks failed for msv2 -> " << to_string(format) << "\n";
+  fmt::print(stderr, "{} checks failed for msv2 -> {}\n", g_failures, to_string(format));
   return 1;
 }

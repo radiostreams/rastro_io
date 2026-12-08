@@ -1,4 +1,4 @@
-#include "msv2_writer.hpp"
+#include "rastro_io/msv2/msv2_writer.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -441,11 +442,15 @@ struct Msv2Writer::Impl {
   std::unique_ptr<casacore::MeasurementSet> ms;
 };
 
-Msv2Writer::Msv2Writer(std::string path) : m_path(std::move(path)), m_impl(new Impl()) {
+Msv2Writer::Msv2Writer(std::string path) : m_path(std::move(path)), m_impl(std::make_unique<Impl>()) {
   m_state.set(k_write_spectral_weights);
 }
 
 Msv2Writer::~Msv2Writer() = default;
+
+Msv2Writer::Msv2Writer(Msv2Writer&&) noexcept = default;
+
+Msv2Writer& Msv2Writer::operator=(Msv2Writer&&) noexcept = default;
 
 void Msv2Writer::create(const MeasurementSetMetadata& metadata, const VisibilityLayout& layout) {
   if (std::filesystem::exists(m_path)) {
@@ -675,15 +680,22 @@ void Msv2Writer::write_tile(const VisibilityTile& tile) {
   columns.stateId().putColumnRange(slicer, zero_int);
 
   // ---- Array columns ----------------------------------------------------
+  const std::size_t tile_channels = tile.data.shape()[2];
+  const std::size_t tile_correlations = tile.data.shape()[3];
+  const casacore::Slicer cell_slicer(
+      casacore::IPosition(2, static_cast<casacore::Int>(tile.polarization_start),
+                          static_cast<casacore::Int>(tile.frequency_start)),
+      casacore::IPosition(2, static_cast<casacore::Int>(tile_correlations), static_cast<casacore::Int>(tile_channels)));
   for (std::size_t t = 0; t < num_times; ++t) {
     for (std::size_t b = 0; b < num_baselines; ++b) {
       const casacore::rownr_t row = static_cast<casacore::rownr_t>(row_start + t * num_baselines + b);
-      columns.data().put(row, cell_2d(tile.data, t, b, m_num_channels, m_num_correlations));
+      columns.data().putSlice(row, cell_slicer, cell_2d(tile.data, t, b, tile_channels, tile_correlations));
       if (tile.flag.size() == tile.data.size()) {
-        columns.flag().put(row, cell_2d(tile.flag, t, b, m_num_channels, m_num_correlations));
+        columns.flag().putSlice(row, cell_slicer, cell_2d(tile.flag, t, b, tile_channels, tile_correlations));
       }
       if (m_state.test(k_write_spectral_weights) && tile.weight.size() == tile.data.size()) {
-        columns.weightSpectrum().put(row, cell_2d(tile.weight, t, b, m_num_channels, m_num_correlations));
+        columns.weightSpectrum().putSlice(row, cell_slicer,
+                                          cell_2d(tile.weight, t, b, tile_channels, tile_correlations));
       }
       if (has_values(tile.uvw)) {
         casacore::Array<casacore::Double> uvw(casacore::IPosition(1, 3));
@@ -702,42 +714,45 @@ void Msv2Writer::write_tile(const VisibilityTile& tile) {
   // weights are genuinely spectral they hold the channel mean (a best-effort
   // scalar view) in addition to the full `WEIGHT_SPECTRUM` above.
   if (tile.weight.size() == tile.data.size()) {
-    xt::xarray<casacore::Float> average = xt::xarray<casacore::Float>::from_shape({m_num_correlations, rows});
-    xt::xarray<casacore::Float> sigma = xt::xarray<casacore::Float>::from_shape({m_num_correlations, rows});
+    xt::xarray<casacore::Float> average = xt::xarray<casacore::Float>::from_shape({tile_correlations, rows});
+    xt::xarray<casacore::Float> sigma = xt::xarray<casacore::Float>::from_shape({tile_correlations, rows});
     for (std::size_t t = 0; t < num_times; ++t) {
       for (std::size_t b = 0; b < num_baselines; ++b) {
         const std::size_t row = t * num_baselines + b;
-        for (std::size_t p = 0; p < m_num_correlations; ++p) {
+        for (std::size_t p = 0; p < tile_correlations; ++p) {
           double sum = 0.0;
-          for (std::size_t c = 0; c < m_num_channels; ++c) {
+          for (std::size_t c = 0; c < tile_channels; ++c) {
             sum += tile.weight(t, b, c, p);
           }
-          const double mean = sum / static_cast<double>(m_num_channels);
+          const double mean = sum / static_cast<double>(tile_channels);
           average(p, row) = static_cast<casacore::Float>(mean);
           sigma(p, row) = mean > 0.0 ? static_cast<casacore::Float>(1.0 / std::sqrt(mean)) : 0.0F;
         }
       }
     }
+    const casacore::Slicer correlation_slicer(
+        casacore::IPosition(1, static_cast<casacore::Int>(tile.polarization_start)),
+        casacore::IPosition(1, static_cast<casacore::Int>(tile_correlations)));
     for (std::size_t t = 0; t < num_times; ++t) {
       for (std::size_t b = 0; b < num_baselines; ++b) {
         const std::size_t index = t * num_baselines + b;
         const casacore::rownr_t row = static_cast<casacore::rownr_t>(row_start + index);
         casacore::Array<casacore::Float> weight_cell(
-            casacore::IPosition(1, static_cast<casacore::Int>(m_num_correlations)));
+            casacore::IPosition(1, static_cast<casacore::Int>(tile_correlations)));
         casacore::Array<casacore::Float> sigma_cell(
-            casacore::IPosition(1, static_cast<casacore::Int>(m_num_correlations)));
+            casacore::IPosition(1, static_cast<casacore::Int>(tile_correlations)));
         bool deleteWeight = false;
         bool deleteSigma = false;
         casacore::Float* w = weight_cell.getStorage(deleteWeight);
         casacore::Float* s = sigma_cell.getStorage(deleteSigma);
-        for (std::size_t p = 0; p < m_num_correlations; ++p) {
+        for (std::size_t p = 0; p < tile_correlations; ++p) {
           w[p] = average(p, index);
           s[p] = sigma(p, index);
         }
         weight_cell.putStorage(w, deleteWeight);
         sigma_cell.putStorage(s, deleteSigma);
-        columns.weight().put(row, weight_cell);
-        columns.sigma().put(row, sigma_cell);
+        columns.weight().putSlice(row, correlation_slicer, weight_cell);
+        columns.sigma().putSlice(row, correlation_slicer, sigma_cell);
       }
     }
   }

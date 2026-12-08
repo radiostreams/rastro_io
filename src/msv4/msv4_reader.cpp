@@ -1,8 +1,13 @@
-#include "msv4_reader.hpp"
+#include "rastro_io/msv4/msv4_reader.hpp"
+
+#include "rastro_io/msv4/measurement_set.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -49,16 +54,31 @@ std::int32_t index_of(const std::vector<std::string>& names, const std::string& 
 
 } // namespace
 
-Msv4Reader::Msv4Reader(const std::string& path) : m_set(path) {
-  const std::vector<std::string>& partitions = m_set.partitions();
+struct Msv4Reader::Impl {
+  ProcessingSet set;
+  std::string partition;
+  std::optional<MeasurementSetV4> ms;
+
+  /// Presence bits for the optional MSv4 data variables.
+  static constexpr std::size_t k_has_flag = 0;
+  static constexpr std::size_t k_has_weight = 1;
+  static constexpr std::size_t k_has_time_centroid = 2;
+  static constexpr std::size_t k_has_effective_integration_time = 3;
+  std::bitset<4> present;
+
+  explicit Impl(const std::string& path) : set(path) {}
+};
+
+Msv4Reader::Msv4Reader(const std::string& path) : m_impl(std::make_unique<Impl>(path)) {
+  const std::vector<std::string>& partitions = m_impl->set.partitions();
   if (partitions.empty()) {
     throw std::runtime_error("no MSv4 partitions found in " + path);
   }
-  m_partition = partitions.front();
-  m_ms.emplace(m_set.store(), m_partition);
-  const MeasurementSetV4& ms = *m_ms;
+  m_impl->partition = partitions.front();
+  m_impl->ms.emplace(m_impl->set.store(), m_impl->partition);
+  const MeasurementSetV4& ms = *m_impl->ms;
 
-  m_metadata.name = m_partition;
+  m_metadata.name = m_impl->partition;
   m_metadata.creator = ms.attributes().value("creator", std::string(""));
   m_metadata.schema_version = ms.schema_version();
 
@@ -135,10 +155,10 @@ Msv4Reader::Msv4Reader(const std::string& path) : m_set(path) {
   std::vector<std::string> antenna1_names(m_layout.num_baselines);
   std::vector<std::string> antenna2_names(m_layout.num_baselines);
   if (has_child(ms, "baseline_antenna1_name")) {
-    antenna1_names = zarr_read_strings(m_set.store(), ms.metadata("baseline_antenna1_name"));
+    antenna1_names = zarr_read_strings(m_impl->set.store(), ms.metadata("baseline_antenna1_name"));
   }
   if (has_child(ms, "baseline_antenna2_name")) {
-    antenna2_names = zarr_read_strings(m_set.store(), ms.metadata("baseline_antenna2_name"));
+    antenna2_names = zarr_read_strings(m_impl->set.store(), ms.metadata("baseline_antenna2_name"));
   }
   m_layout.baseline_antenna1 = xt::xarray<std::int32_t>::from_shape({m_layout.num_baselines});
   m_layout.baseline_antenna2 = xt::xarray<std::int32_t>::from_shape({m_layout.num_baselines});
@@ -148,24 +168,24 @@ Msv4Reader::Msv4Reader(const std::string& path) : m_set(path) {
   }
 
   if (has_child(ms, "field_name")) {
-    const std::vector<std::string> names = zarr_read_strings(m_set.store(), ms.metadata("field_name"));
+    const std::vector<std::string> names = zarr_read_strings(m_impl->set.store(), ms.metadata("field_name"));
     m_layout.field_id = xt::xarray<std::int32_t>::from_shape({names.size()});
     for (std::size_t i = 0; i < names.size(); ++i) {
       m_layout.field_id(i) = index_of(m_metadata.fields.name, names[i]);
     }
   }
   if (has_child(ms, "scan_name")) {
-    const std::vector<std::string> names = zarr_read_strings(m_set.store(), ms.metadata("scan_name"));
+    const std::vector<std::string> names = zarr_read_strings(m_impl->set.store(), ms.metadata("scan_name"));
     m_layout.scan_number = xt::xarray<std::int32_t>::from_shape({names.size()});
     for (std::size_t i = 0; i < names.size(); ++i) {
       m_layout.scan_number(i) = parse_scan(names[i]);
     }
   }
 
-  m_present.set(k_has_flag, has_child(ms, "FLAG"));
-  m_present.set(k_has_weight, has_child(ms, "WEIGHT"));
-  m_present.set(k_has_time_centroid, has_child(ms, "TIME_CENTROID"));
-  m_present.set(k_has_effective_integration_time, has_child(ms, "EFFECTIVE_INTEGRATION_TIME"));
+  m_impl->present.set(Impl::k_has_flag, has_child(ms, "FLAG"));
+  m_impl->present.set(Impl::k_has_weight, has_child(ms, "WEIGHT"));
+  m_impl->present.set(Impl::k_has_time_centroid, has_child(ms, "TIME_CENTROID"));
+  m_impl->present.set(Impl::k_has_effective_integration_time, has_child(ms, "EFFECTIVE_INTEGRATION_TIME"));
 
   if (m_layout.time.size() > 0) {
     const double minimum = *std::min_element(m_layout.time.begin(), m_layout.time.end());
@@ -174,23 +194,50 @@ Msv4Reader::Msv4Reader(const std::string& path) : m_set(path) {
   }
 }
 
-VisibilityTile Msv4Reader::read_tile(std::size_t time_start, std::size_t baseline_start, std::size_t num_times,
-                                     std::size_t num_baselines) const {
-  const MeasurementSetV4& ms = *m_ms;
+Msv4Reader::~Msv4Reader() = default;
+
+Msv4Reader::Msv4Reader(Msv4Reader&&) noexcept = default;
+
+Msv4Reader& Msv4Reader::operator=(Msv4Reader&&) noexcept = default;
+
+VisibilityTile Msv4Reader::read_region(const VisibilityRegion& region) const {
+  const MeasurementSetV4& ms = *m_impl->ms;
+  const std::size_t time_start = region.time_start;
+  const std::size_t baseline_start = region.baseline_start;
+  const std::size_t num_times = region.num_times;
+  const std::size_t num_baselines = region.num_baselines;
+  const std::size_t freq_start = region.frequency_start;
+  const std::size_t num_freq = region.num_channels;
+  const std::size_t pol_start = region.polarization_start;
+  const std::size_t num_pol = region.num_correlations;
+
   VisibilityTile tile;
   tile.time_start = time_start;
   tile.baseline_start = baseline_start;
+  tile.frequency_start = freq_start;
+  tile.polarization_start = pol_start;
 
-  const std::vector<ZarrSlice> cell_region = {ZarrSlice{time_start, num_times},
-                                              ZarrSlice{baseline_start, num_baselines}};
-
-  const xt::xarray<double> time = ms.read<double>("time", {ZarrSlice{time_start, num_times}});
+  tile.time_coordinate = ms.read<double>("time", {ZarrSlice{time_start, num_times}});
   tile.time = xt::xarray<double>::from_shape({num_times, num_baselines});
   for (std::size_t t = 0; t < num_times; ++t) {
     for (std::size_t b = 0; b < num_baselines; ++b) {
-      tile.time(t, b) = time(t);
+      tile.time(t, b) = tile.time_coordinate(t);
     }
   }
+  tile.antenna1 = xt::xarray<std::int32_t>::from_shape({num_baselines});
+  tile.antenna2 = xt::xarray<std::int32_t>::from_shape({num_baselines});
+  for (std::size_t b = 0; b < num_baselines; ++b) {
+    tile.antenna1(b) = m_layout.baseline_antenna1(baseline_start + b);
+    tile.antenna2(b) = m_layout.baseline_antenna2(baseline_start + b);
+  }
+  tile.frequency = ms.read<double>("frequency", {ZarrSlice{freq_start, num_freq}});
+  const std::vector<std::string> all_polarization = ms.polarization();
+  tile.polarization.assign(all_polarization.begin() + static_cast<std::ptrdiff_t>(pol_start),
+                           all_polarization.begin() + static_cast<std::ptrdiff_t>(pol_start + num_pol));
+
+  const std::vector<ZarrSlice> cell_region = {ZarrSlice{time_start, num_times},
+                                              ZarrSlice{baseline_start, num_baselines}, ZarrSlice{freq_start, num_freq},
+                                              ZarrSlice{pol_start, num_pol}};
 
   // The scan and field identifiers only vary with time in MSv4; broadcast
   // them over the baseline axis so a tile exposes the full per-cell content.
@@ -206,13 +253,13 @@ VisibilityTile Msv4Reader::read_tile(std::size_t time_start, std::size_t baselin
   }
 
   tile.data = ms.read<ComplexSample>("VISIBILITY", cell_region);
-  if (m_present.test(k_has_flag)) {
+  if (m_impl->present.test(Impl::k_has_flag)) {
     tile.flag = ms.read<bool>("FLAG", cell_region);
   } else {
     tile.flag = xt::xarray<bool>::from_shape(tile.data.shape());
     std::fill(tile.flag.begin(), tile.flag.end(), false);
   }
-  if (m_present.test(k_has_weight)) {
+  if (m_impl->present.test(Impl::k_has_weight)) {
     tile.weight = ms.read<float>("WEIGHT", cell_region);
   } else {
     tile.weight = xt::xarray<float>::from_shape(tile.data.shape());
@@ -221,18 +268,20 @@ VisibilityTile Msv4Reader::read_tile(std::size_t time_start, std::size_t baselin
 
   tile.uvw = ms.read<double>("UVW", {ZarrSlice{time_start, num_times}, ZarrSlice{baseline_start, num_baselines}});
 
-  if (m_present.test(k_has_time_centroid)) {
-    tile.time_centroid = ms.read<double>("TIME_CENTROID", cell_region);
+  if (m_impl->present.test(Impl::k_has_time_centroid)) {
+    tile.time_centroid =
+        ms.read<double>("TIME_CENTROID", {ZarrSlice{time_start, num_times}, ZarrSlice{baseline_start, num_baselines}});
   } else {
     tile.time_centroid = xt::xarray<double>::from_shape({num_times, num_baselines});
     for (std::size_t t = 0; t < num_times; ++t) {
       for (std::size_t b = 0; b < num_baselines; ++b) {
-        tile.time_centroid(t, b) = time(t);
+        tile.time_centroid(t, b) = tile.time_coordinate(t);
       }
     }
   }
-  if (m_present.test(k_has_effective_integration_time)) {
-    tile.exposure = ms.read<double>("EFFECTIVE_INTEGRATION_TIME", cell_region);
+  if (m_impl->present.test(Impl::k_has_effective_integration_time)) {
+    tile.exposure = ms.read<double>("EFFECTIVE_INTEGRATION_TIME",
+                                    {ZarrSlice{time_start, num_times}, ZarrSlice{baseline_start, num_baselines}});
     tile.interval = tile.exposure;
   } else {
     tile.exposure = xt::xarray<double>::from_shape({num_times, num_baselines});

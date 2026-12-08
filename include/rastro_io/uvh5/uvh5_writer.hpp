@@ -1,6 +1,7 @@
 #pragma once
 
-#include "meas/measurement_set.hpp"
+#include "rastro_io/measurement_set.hpp"
+#include "rastro_io/properties.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -38,19 +39,28 @@ struct Uvh5WriterOptions {
 /// the visibilities, flags and weights into the `(blt, freq, pol)` datasets;
 /// because HDF5 handles partial chunks, a tile never needs to be aligned with
 /// the chunk boundaries. The peak memory footprint is one tile.
-class Uvh5Writer : public MeasurementSetWriter {
+///
+/// HDF5 and HighFive are kept out of this header by the pimpl.
+class Uvh5Writer {
 public:
   explicit Uvh5Writer(std::string path, Uvh5WriterOptions options = {});
-  ~Uvh5Writer() override;
+  ~Uvh5Writer();
 
+  Uvh5Writer(Uvh5Writer&&) noexcept;
+  Uvh5Writer& operator=(Uvh5Writer&&) noexcept;
   Uvh5Writer(const Uvh5Writer&) = delete;
   Uvh5Writer& operator=(const Uvh5Writer&) = delete;
 
   const std::string& path() const { return m_path; }
 
-  void create(const MeasurementSetMetadata& metadata, const VisibilityLayout& layout) override;
-  void write_tile(const VisibilityTile& tile) override;
-  void finalize() override;
+  /// Create the destination store with the given metadata and geometry.
+  void create(const MeasurementSetMetadata& metadata, const VisibilityLayout& layout);
+
+  /// Write one tile of visibility data. Tiles may arrive in any order.
+  void write_tile(const VisibilityTile& tile);
+
+  /// Commit the store (write indexes, close files, ...).
+  void finalize();
 
 private:
   struct Impl;

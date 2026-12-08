@@ -1,24 +1,20 @@
 #include "commands.hpp"
 
-#include "meas/measurement_set.hpp"
-#include "measurement_set_format.hpp"
-#include "msv2/measurement_set.hpp"
-#include "msv2/msv2_reader.hpp"
-#include "msv2/msv2_writer.hpp"
-#include "msv4/measurement_set.hpp"
-#include "msv4/msv4_reader.hpp"
-#include "msv4/msv4_writer.hpp"
-#include "uvh5/measurement_set.hpp"
-#include "uvh5/uvh5_reader.hpp"
-#include "uvh5/uvh5_writer.hpp"
+#include "rastro_io/dataset.hpp"
+#include "rastro_io/measurement_set_format.hpp"
+#include "rastro_io/msv2/measurement_set.hpp"
+#include "rastro_io/msv4/measurement_set.hpp"
+#include "rastro_io/uvh5/measurement_set.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 
 #include <cxxopts.hpp>
 
+#include <fmt/format.h>
+
 #include <filesystem>
-#include <iostream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -29,13 +25,13 @@ namespace {
 /// Dispatch a summary request to a measurement-set format.
 ///
 /// The format only has to satisfy `MeasurementSetFormat`; the front-end never
-/// touches a format-specific header beyond the adapter type.
-template <MeasurementSetFormat Format>
-bool print_summary_if_format(const std::string& path, std::ostream& out, bool verbose) {
+/// touches a format-specific header beyond the adapter type. The summary is
+/// produced as a string and written with fmt (see misc/CODE_GUIDELINES.md).
+template <MeasurementSetFormat Format> bool print_summary_if_format(const std::string& path, bool verbose) {
   if (!Format::detect(path)) {
     return false;
   }
-  Format::summary(path, out, verbose);
+  fmt::print("{}", Format::summary(path, verbose));
   return true;
 }
 
@@ -88,29 +84,29 @@ Options:
   --verbose   Print also per-antenna/per-field/per-feed details and the log (HISTORY table or sub-datasets)
 )";
 
-void print_general_usage(std::ostream& out) { out << general_usage; }
+void print_general_usage(std::FILE* out = stdout) { fmt::print(out, "{}", general_usage); }
 
-void print_summary_usage(std::ostream& out) { out << summary_usage; }
+void print_summary_usage(std::FILE* out = stdout) { fmt::print(out, "{}", summary_usage); }
 
-void print_convert_usage(std::ostream& out) { out << convert_usage; }
+void print_convert_usage(std::FILE* out = stdout) { fmt::print(out, "{}", convert_usage); }
 
 /// Handle `rastro help [command]`.
 int run_help(const std::vector<std::string>& args) {
   if (!args.empty() && (args[0] == "summary")) {
-    print_summary_usage(std::cout);
+    print_summary_usage();
     return 0;
   }
   if (!args.empty() && (args[0] == "convert")) {
-    print_convert_usage(std::cout);
+    print_convert_usage();
     return 0;
   }
-  print_general_usage(std::cout);
+  print_general_usage();
   return 0;
 }
 
 /// Turn a token vector into an argv-style vector (cxxopts needs `char*`).
 bool parse_options(cxxopts::Options& options, const std::string& program, const std::vector<std::string>& args,
-                   cxxopts::ParseResult& result, std::ostream& error, const char* usage) {
+                   cxxopts::ParseResult& result, const char* usage) {
   try {
     std::vector<std::string> tokens;
     tokens.reserve(args.size() + 1);
@@ -125,7 +121,7 @@ bool parse_options(cxxopts::Options& options, const std::string& program, const 
     result = options.parse(static_cast<int>(argv.size()), argv.data());
     return true;
   } catch (const cxxopts::exceptions::exception& exception) {
-    error << "error: " << exception.what() << "\n\n" << usage;
+    fmt::print(stderr, "error: {}\n\n{}", exception.what(), usage);
     return false;
   }
 }
@@ -153,61 +149,48 @@ int run_summary(const std::vector<std::string>& args) {
 
     result = options.parse(static_cast<int>(argv.size()), argv.data());
   } catch (const cxxopts::exceptions::exception& error) {
-    std::cerr << "error: " << error.what() << "\n\n";
-    print_summary_usage(std::cerr);
+    fmt::print(stderr, "error: {}\n\n", error.what());
+    print_summary_usage(stderr);
     return 1;
   }
 
   if (result.count("help") > 0) {
-    print_summary_usage(std::cout);
+    print_summary_usage();
     return 0;
   }
 
   if (result.count("file") == 0) {
-    std::cerr << "error: missing <file> argument\n\n";
-    print_summary_usage(std::cerr);
+    fmt::print(stderr, "error: missing <file> argument\n\n");
+    print_summary_usage(stderr);
     return 1;
   }
 
   const std::string path = result["file"].as<std::string>();
 
   if (!std::filesystem::exists(path)) {
-    std::cerr << "error: no such file or directory: " << path << "\n";
+    fmt::print(stderr, "error: no such file or directory: {}\n", path);
     return 1;
   }
 
   const bool verbose = result.count("verbose") > 0;
 
-  if (print_summary_if_format<MeasurementSetV2Format>(path, std::cout, verbose)) {
+  if (print_summary_if_format<MeasurementSetV2Format>(path, verbose)) {
     return 0;
   }
 
-  if (print_summary_if_format<MeasurementSetV4Format>(path, std::cout, verbose)) {
+  if (print_summary_if_format<MeasurementSetV4Format>(path, verbose)) {
     return 0;
   }
 
-  if (print_summary_if_format<MeasurementSetUvh5Format>(path, std::cout, verbose)) {
+  if (print_summary_if_format<MeasurementSetUvh5Format>(path, verbose)) {
     return 0;
   }
 
-  std::cerr << "error: unsupported file format (expected a MeasurementSet v2, an MSv4 processing set or a UVH5 "
-               "file): "
-            << path << "\n";
+  fmt::print(stderr,
+             "error: unsupported file format (expected a MeasurementSet v2, an MSv4 processing set or a UVH5 "
+             "file): {}\n",
+             path);
   return 1;
-}
-
-/// Open a reader for whichever supported format `path` holds.
-std::unique_ptr<MeasurementSetReader> open_reader(const std::string& path) {
-  if (is_msv2_measurement_set(path)) {
-    return std::make_unique<Msv2Reader>(path);
-  }
-  if (is_msv4_processing_set(path)) {
-    return std::make_unique<Msv4Reader>(path);
-  }
-  if (is_uvh5_measurement_set(path)) {
-    return std::make_unique<Uvh5Reader>(path);
-  }
-  return nullptr;
 }
 
 /// Parse the UVH5 compression option.
@@ -244,16 +227,16 @@ int run_convert(const std::vector<std::string>& args) {
   options.parse_positional({"source", "destination"});
 
   cxxopts::ParseResult result;
-  if (!parse_options(options, "rastro convert", args, result, std::cerr, convert_usage)) {
+  if (!parse_options(options, "rastro convert", args, result, convert_usage)) {
     return 1;
   }
   if (result.count("help") > 0) {
-    print_convert_usage(std::cout);
+    print_convert_usage();
     return 0;
   }
   if (result.count("to-format") == 0 || result.count("source") == 0 || result.count("destination") == 0) {
-    std::cerr << "error: expected --to-format, <source> and <destination>\n\n";
-    print_convert_usage(std::cerr);
+    fmt::print(stderr, "error: expected --to-format, <source> and <destination>\n\n");
+    print_convert_usage(stderr);
     return 1;
   }
 
@@ -262,42 +245,42 @@ int run_convert(const std::vector<std::string>& args) {
   const std::string destination = result["destination"].as<std::string>();
 
   if (!std::filesystem::exists(source)) {
-    std::cerr << "error: no such file or directory: " << source << "\n";
+    fmt::print(stderr, "error: no such file or directory: {}\n", source);
     return 1;
   }
   if (std::filesystem::exists(destination)) {
-    std::cerr << "error: destination already exists: " << destination << "\n";
+    fmt::print(stderr, "error: destination already exists: {}\n", destination);
     return 1;
   }
 
   std::unique_ptr<MeasurementSetWriter> writer;
   if (to_format == "msv2") {
-    writer = std::make_unique<Msv2Writer>(destination);
+    writer = std::make_unique<MeasurementSetWriter>(std::in_place_type<Msv2Writer>, destination);
   } else if (to_format == "msv4") {
-    writer = std::make_unique<Msv4Writer>(destination);
+    writer = std::make_unique<MeasurementSetWriter>(std::in_place_type<Msv4Writer>, destination);
   } else if (to_format == "uvh5") {
     Uvh5WriterOptions uvh5_options;
     if (!parse_compression(result["compression"].as<std::string>(), uvh5_options.compression)) {
-      std::cerr << "error: unknown --compression '" << result["compression"].as<std::string>()
-                << "' (expected none, zlib or lzf)\n";
+      fmt::print(stderr, "error: unknown --compression '{}' (expected none, zlib or lzf)\n",
+                 result["compression"].as<std::string>());
       return 1;
     }
     const std::uint32_t level = static_cast<std::uint32_t>(result["compression-level"].as<unsigned>());
     if (level < 1 || level > 9) {
-      std::cerr << "error: --compression-level must be between 1 and 9\n";
+      fmt::print(stderr, "error: --compression-level must be between 1 and 9\n");
       return 1;
     }
     uvh5_options.deflate_level = level;
-    writer = std::make_unique<Uvh5Writer>(destination, uvh5_options);
+    writer = std::make_unique<MeasurementSetWriter>(std::in_place_type<Uvh5Writer>, destination, uvh5_options);
   } else {
-    std::cerr << "error: unknown --to-format '" << to_format << "' (expected msv2, msv4 or uvh5)\n";
+    fmt::print(stderr, "error: unknown --to-format '{}' (expected msv2, msv4 or uvh5)\n", to_format);
     return 1;
   }
 
   try {
-    const std::unique_ptr<MeasurementSetReader> reader = open_reader(source);
+    const tl::expected<MeasurementSetReader, MeasurementSetError> reader = open_dataset(source);
     if (!reader) {
-      std::cerr << "error: unsupported source format: " << source << "\n";
+      fmt::print(stderr, "error: {}\n", to_string(reader.error()));
       return 1;
     }
 
@@ -310,25 +293,24 @@ int run_convert(const std::vector<std::string>& args) {
     conversion.time_tile = result["time-tile"].as<std::size_t>();
     conversion.baseline_tile = result["baseline-tile"].as<std::size_t>();
 
-    const VisibilityLayout& layout = reader->layout();
-    std::cout << "Converting " << source << " [" << to_string(reader->format()) << "] -> " << destination << " ["
-              << to_format << "]\n";
-    std::cout << "  grid: " << layout.num_times << " times x " << layout.num_baselines << " baselines x "
-              << layout.num_channels << " channels x " << layout.num_correlations << " correlations\n";
+    const VisibilityLayout& grid = rastro::layout(*reader);
+    fmt::print("Converting {} [{}] -> {} [{}]\n", source, to_string(format(*reader)), destination, to_format);
+    fmt::print("  grid: {} times x {} baselines x {} channels x {} correlations\n", grid.num_times, grid.num_baselines,
+               grid.num_channels, grid.num_correlations);
 
     std::size_t last_percent = static_cast<std::size_t>(-1);
     convert_measurement_set(*reader, *writer, conversion,
                             [&](std::size_t index, std::size_t total, const VisibilityTile&) {
                               const std::size_t percent = total == 0 ? 100 : (100 * (index + 1)) / total;
                               if (percent != last_percent) {
-                                std::cout << "  progress: " << percent << "% (" << (index + 1) << "/" << total << ")\n";
+                                fmt::print("  progress: {}% ({}/{})\n", percent, index + 1, total);
                                 last_percent = percent;
                               }
                             });
-    std::cout << "Done.\n";
+    fmt::print("Done.\n");
     return 0;
   } catch (const std::exception& error) {
-    std::cerr << "error: " << error.what() << "\n";
+    fmt::print(stderr, "error: {}\n", error.what());
     return 1;
   }
 }
@@ -337,7 +319,7 @@ int run_convert(const std::vector<std::string>& args) {
 
 int run_command_line(int argc, char** argv) {
   if (argc < 2) {
-    print_general_usage(std::cerr);
+    print_general_usage(stderr);
     return 1;
   }
 
@@ -357,8 +339,8 @@ int run_command_line(int argc, char** argv) {
     return run_convert(args);
   }
 
-  std::cerr << "error: unknown command '" << command << "'\n\n";
-  print_general_usage(std::cerr);
+  fmt::print(stderr, "error: unknown command '{}'\n\n", command);
+  print_general_usage(stderr);
   return 1;
 }
 

@@ -12,6 +12,8 @@ add_library(rastro_uvh5
 
 target_include_directories(rastro_uvh5
   PUBLIC
+    ${CMAKE_SOURCE_DIR}/include
+  PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
 
@@ -26,12 +28,12 @@ target_link_libraries(rastro_uvh5
 
 ## Self-contained UVH5 writer/reader round-trip test, including compression.
 add_executable(rastro_uvh5_roundtrip_test tests/uvh5_roundtrip_test.cpp)
-target_link_libraries(rastro_uvh5_roundtrip_test PRIVATE rastro_uvh5)
+target_link_libraries(rastro_uvh5_roundtrip_test PRIVATE rastro_uvh5 rastro_fmt)
 target_compile_options(rastro_uvh5_roundtrip_test PRIVATE ${RASTRO_COMMON_FLAGS})
 add_test(NAME rastro_uvh5_roundtrip COMMAND rastro_uvh5_roundtrip_test)
 
 ## On-disk compatibility test against Stelline's uvh5c99/h5dsc99 conventions.
 add_executable(rastro_uvh5_stelline_compat_test tests/uvh5_stelline_compat_test.cpp)
-target_link_libraries(rastro_uvh5_stelline_compat_test PRIVATE rastro_uvh5)
+target_link_libraries(rastro_uvh5_stelline_compat_test PRIVATE rastro_uvh5 rastro_fmt)
 target_compile_options(rastro_uvh5_stelline_compat_test PRIVATE ${RASTRO_COMMON_FLAGS})
 add_test(NAME rastro_uvh5_stelline_compat COMMAND rastro_uvh5_stelline_compat_test)

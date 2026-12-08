@@ -1,12 +1,13 @@
-#include "measurement_set.hpp"
+#include "rastro_io/uvh5/measurement_set.hpp"
 
-#include "uvh5_reader.hpp"
+#include "rastro_io/uvh5/uvh5_reader.hpp"
 
 #include <cstddef>
 #include <exception>
 #include <filesystem>
 #include <iomanip>
 #include <ostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -106,6 +107,12 @@ void print_uvh5_summary(const std::string& path, std::ostream& out, bool verbose
   out << "  blts            : " << (layout.num_times * layout.num_baselines) << "\n";
   out << "  channels        : " << layout.num_channels << "\n";
   out << "  correlations    : " << layout.num_correlations << "\n";
+}
+
+std::string uvh5_summary(const std::string& path, bool verbose) {
+  std::ostringstream out;
+  print_uvh5_summary(path, out, verbose);
+  return out.str();
 }
 
 } // namespace rastro

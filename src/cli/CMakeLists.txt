@@ -13,10 +13,9 @@ target_compile_options(rastro PRIVATE ${RASTRO_COMMON_FLAGS})
 
 target_link_libraries(rastro
   PRIVATE
-    rastro_msv2
-    rastro_msv4
-    rastro_uvh5
-    cxxopts::cxxopts
+    rastro_dataset
+    rastro_cxxopts
+    rastro_fmt
 )
 
 if(RASTRO_STATIC)

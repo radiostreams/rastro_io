@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <iostream>
+#include <fmt/format.h>
 #include <string>
 #include <vector>
 
@@ -16,7 +16,7 @@ std::int32_t g_failures = 0;
 
 void check(bool condition, const std::string& message) {
   if (!condition) {
-    std::cerr << "FAIL: " << message << "\n";
+    fmt::print(stderr, "FAIL: {}\n", message);
     g_failures = g_failures + 1;
   }
 }
@@ -119,16 +119,16 @@ int main() {
     test_atomic(root);
     test_missing_file(root);
   } catch (const std::exception& error) {
-    std::cerr << "FAIL: unexpected exception: " << error.what() << "\n";
+    fmt::print(stderr, "FAIL: unexpected exception: {}\n", error.what());
     g_failures = g_failures + 1;
   }
 
   std::filesystem::remove_all(root);
 
   if (g_failures == 0) {
-    std::cout << "posix_io test passed\n";
+    fmt::print("posix_io test passed\n");
     return 0;
   }
-  std::cerr << g_failures << " checks failed\n";
+  fmt::print(stderr, "{} checks failed\n", g_failures);
   return 1;
 }

@@ -1,4 +1,6 @@
-#include "msv4_writer.hpp"
+#include "rastro_io/msv4/msv4_writer.hpp"
+
+#include "rastro_io/msv4/zarr_io.hpp"
 
 #include <algorithm>
 #include <array>
@@ -7,6 +9,7 @@
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -141,20 +144,41 @@ std::vector<std::string> id_to_name(const xt::xarray<std::int32_t>& ids, const s
 
 } // namespace
 
+struct Msv4Writer::Impl {
+  ZarrWriter writer;
+  Msv4StringEncoding string_encoding = Msv4StringEncoding::Utf8;
+  VisibilityLayout layout;
+  ZarrArrayInfo visibility;
+  ZarrArrayInfo flag;
+  ZarrArrayInfo weight;
+  ZarrArrayInfo uvw;
+  ZarrArrayInfo effective_integration_time;
+  ZarrArrayInfo time_centroid;
+  bool created = false;
+
+  Impl(std::string root, Msv4StringEncoding strings) : writer(std::move(root)), string_encoding(strings) {}
+};
+
 Msv4Writer::Msv4Writer(std::string root, Msv4StringEncoding strings)
-    : m_writer(std::move(root)), m_string_encoding(strings) {}
+    : m_root(root), m_impl(std::make_unique<Impl>(std::move(root), strings)) {}
+
+Msv4Writer::~Msv4Writer() = default;
+
+Msv4Writer::Msv4Writer(Msv4Writer&&) noexcept = default;
+
+Msv4Writer& Msv4Writer::operator=(Msv4Writer&&) noexcept = default;
 
 void Msv4Writer::create(const MeasurementSetMetadata& metadata, const VisibilityLayout& layout) {
   if (layout.num_times == 0 || layout.num_baselines == 0 || layout.num_channels == 0 || layout.num_correlations == 0) {
     throw std::invalid_argument("Msv4Writer: cannot create an empty visibility grid");
   }
-  m_layout = layout;
+  m_impl->layout = layout;
   m_partition = sanitize_name(metadata.name);
   if (m_partition.rfind("visibility", 0) != 0) {
     m_partition = "visibility." + m_partition;
   }
 
-  m_writer.create_group("", {{"type", "processing_set"}});
+  m_impl->writer.create_group("", {{"type", "processing_set"}});
 
   const bool has_time_range = metadata.observation.time_range.size() >= 2;
   nlohmann::json observation_info;
@@ -183,7 +207,7 @@ void Msv4Writer::create(const MeasurementSetMetadata& metadata, const Visibility
                                        {"weight", "WEIGHT"},
                                        {"uvw", "UVW"},
                                        {"field_and_source", "field_and_source_base_xds"}}}};
-  m_writer.create_group(m_partition, group_attributes);
+  m_impl->writer.create_group(m_partition, group_attributes);
 
   // String coordinates use the configured encoding: variable-length UTF-8
   // (`string` + `vlen-utf8`) by default, or `fixed_length_utf32` on request.
@@ -193,9 +217,9 @@ void Msv4Writer::create(const MeasurementSetMetadata& metadata, const Visibility
       return;
     }
     const ZarrArrayInfo info = string_array(path, values.size(), std::move(dimensions), nlohmann::json::object(),
-                                            utf32_width(values), m_string_encoding);
-    m_writer.create_array(info);
-    m_writer.write_string_array(info, values);
+                                            utf32_width(values), m_impl->string_encoding);
+    m_impl->writer.create_array(info);
+    m_impl->writer.write_string_array(info, values);
   };
 
   // ---- Coordinates ------------------------------------------------------
@@ -203,8 +227,8 @@ void Msv4Writer::create(const MeasurementSetMetadata& metadata, const Visibility
     ZarrArrayInfo time =
         numeric_array(m_partition + "/time", {layout.num_times}, {layout.num_times}, ZarrDtype::Float64, sizeof(double),
                       {"time"}, {{"units", "s"}, {"scale", "utc"}, {"format", "unix"}}, 0.0);
-    m_writer.create_array(time);
-    m_writer.write_array(time, layout.time);
+    m_impl->writer.create_array(time);
+    m_impl->writer.write_array(time, layout.time);
   }
   {
     const std::size_t count = layout.num_channels;
@@ -217,8 +241,8 @@ void Msv4Writer::create(const MeasurementSetMetadata& metadata, const Visibility
                    "Hz")},
          {"spectral_window_name", metadata.spectral_window.name}},
         0.0);
-    m_writer.create_array(frequency);
-    m_writer.write_array(frequency, metadata.spectral_window.frequency);
+    m_impl->writer.create_array(frequency);
+    m_impl->writer.write_array(frequency, metadata.spectral_window.frequency);
   }
   {
     xt::xarray<std::int64_t> baseline_id = xt::xarray<std::int64_t>::from_shape({layout.num_baselines});
@@ -228,8 +252,8 @@ void Msv4Writer::create(const MeasurementSetMetadata& metadata, const Visibility
     ZarrArrayInfo info =
         numeric_array(m_partition + "/baseline_id", {layout.num_baselines}, {layout.num_baselines}, ZarrDtype::Int64,
                       sizeof(std::int64_t), {"baseline_id"}, nlohmann::json::object(), 0);
-    m_writer.create_array(info);
-    m_writer.write_array(info, baseline_id);
+    m_impl->writer.create_array(info);
+    m_impl->writer.write_array(info, baseline_id);
   }
 
   write_strings(m_partition + "/polarization", metadata.polarization.correlation_type, {"polarization"});
@@ -272,41 +296,42 @@ void Msv4Writer::create(const MeasurementSetMetadata& metadata, const Visibility
   const std::vector<std::size_t> data_chunks = {1, bchunk, layout.num_channels, layout.num_correlations};
   const std::vector<std::string> data_dims = {"time", "baseline_id", "frequency", "polarization"};
 
-  m_visibility =
+  m_impl->visibility =
       numeric_array(m_partition + "/VISIBILITY", data_shape, data_chunks, ZarrDtype::Complex64, sizeof(ComplexSample),
                     data_dims, {{"type", "quanta"}, {"units", "Jy"}}, nlohmann::json::array({0.0, 0.0}));
-  m_writer.create_array(m_visibility);
+  m_impl->writer.create_array(m_impl->visibility);
 
-  m_flag = numeric_array(m_partition + "/FLAG", data_shape, data_chunks, ZarrDtype::Boolean, sizeof(bool), data_dims,
-                         nlohmann::json::object(), false);
-  m_writer.create_array(m_flag);
+  m_impl->flag = numeric_array(m_partition + "/FLAG", data_shape, data_chunks, ZarrDtype::Boolean, sizeof(bool),
+                               data_dims, nlohmann::json::object(), false);
+  m_impl->writer.create_array(m_impl->flag);
 
-  m_weight = numeric_array(m_partition + "/WEIGHT", data_shape, data_chunks, ZarrDtype::Float32, sizeof(float),
-                           data_dims, nlohmann::json::object(), 0.0);
-  m_writer.create_array(m_weight);
+  m_impl->weight = numeric_array(m_partition + "/WEIGHT", data_shape, data_chunks, ZarrDtype::Float32, sizeof(float),
+                                 data_dims, nlohmann::json::object(), 0.0);
+  m_impl->writer.create_array(m_impl->weight);
 
   const std::vector<std::size_t> uvw_shape = {layout.num_times, layout.num_baselines, 3};
   const std::vector<std::size_t> uvw_chunks = {1, bchunk, 3};
-  m_uvw = numeric_array(m_partition + "/UVW", uvw_shape, uvw_chunks, ZarrDtype::Float64, sizeof(double),
-                        {"time", "baseline_id", "uvw_label"}, {{"units", "m"}, {"frame", "fk5"}}, 0.0);
-  m_writer.create_array(m_uvw);
+  m_impl->uvw = numeric_array(m_partition + "/UVW", uvw_shape, uvw_chunks, ZarrDtype::Float64, sizeof(double),
+                              {"time", "baseline_id", "uvw_label"}, {{"units", "m"}, {"frame", "fk5"}}, 0.0);
+  m_impl->writer.create_array(m_impl->uvw);
 
   const std::vector<std::size_t> cell_shape = {layout.num_times, layout.num_baselines};
   const std::vector<std::size_t> cell_chunks = {1, bchunk};
   const std::vector<std::string> cell_dims = {"time", "baseline_id"};
-  m_effective_integration_time = numeric_array(m_partition + "/EFFECTIVE_INTEGRATION_TIME", cell_shape, cell_chunks,
-                                               ZarrDtype::Float64, sizeof(double), cell_dims, {{"units", "s"}}, 0.0);
-  m_writer.create_array(m_effective_integration_time);
+  m_impl->effective_integration_time =
+      numeric_array(m_partition + "/EFFECTIVE_INTEGRATION_TIME", cell_shape, cell_chunks, ZarrDtype::Float64,
+                    sizeof(double), cell_dims, {{"units", "s"}}, 0.0);
+  m_impl->writer.create_array(m_impl->effective_integration_time);
 
-  m_time_centroid =
+  m_impl->time_centroid =
       numeric_array(m_partition + "/TIME_CENTROID", cell_shape, cell_chunks, ZarrDtype::Float64, sizeof(double),
                     cell_dims, {{"units", "s"}, {"scale", "utc"}, {"format", "unix"}}, 0.0);
-  m_writer.create_array(m_time_centroid);
+  m_impl->writer.create_array(m_impl->time_centroid);
 
   // ---- antenna_xds ------------------------------------------------------
   const std::string antenna_xds = m_partition + "/antenna_xds";
-  m_writer.create_group(antenna_xds,
-                        {{"type", "antenna"}, {"overall_telescope_name", metadata.antennas.telescope_name}});
+  m_impl->writer.create_group(antenna_xds,
+                              {{"type", "antenna"}, {"overall_telescope_name", metadata.antennas.telescope_name}});
   write_strings(antenna_xds + "/antenna_name", metadata.antennas.name, {"antenna_name"});
   write_strings(antenna_xds + "/station_name", metadata.antennas.station, {"antenna_name"});
   write_strings(antenna_xds + "/mount", metadata.antennas.mount, {"antenna_name"});
@@ -320,20 +345,20 @@ void Msv4Writer::create(const MeasurementSetMetadata& metadata, const Visibility
         numeric_array(antenna_xds + "/ANTENNA_POSITION", {count, 3}, {count, 3}, ZarrDtype::Float64, sizeof(double),
                       {"antenna_name", "cartesian_pos_label"},
                       {{"units", "m"}, {"frame", "ITRS"}, {"coordinate_system", "geocentric"}}, 0.0);
-    m_writer.create_array(position);
-    m_writer.write_array(position, metadata.antennas.position);
+    m_impl->writer.create_array(position);
+    m_impl->writer.write_array(position, metadata.antennas.position);
   }
   if (has_values(metadata.antennas.dish_diameter)) {
     const std::size_t count = metadata.antennas.dish_diameter.size();
     ZarrArrayInfo diameter = numeric_array(antenna_xds + "/ANTENNA_DISH_DIAMETER", {count}, {count}, ZarrDtype::Float64,
                                            sizeof(double), {"antenna_name"}, {{"units", "m"}}, 0.0);
-    m_writer.create_array(diameter);
-    m_writer.write_array(diameter, metadata.antennas.dish_diameter);
+    m_impl->writer.create_array(diameter);
+    m_impl->writer.write_array(diameter, metadata.antennas.dish_diameter);
   }
 
   // ---- field_and_source_base_xds ---------------------------------------
   const std::string field_xds = m_partition + "/field_and_source_base_xds";
-  m_writer.create_group(field_xds, {{"type", "field_and_source"}});
+  m_impl->writer.create_group(field_xds, {{"type", "field_and_source"}});
   write_strings(field_xds + "/field_name", metadata.fields.name, {"field_name"});
   {
     std::vector<std::string> sources = metadata.sources.name;
@@ -347,51 +372,52 @@ void Msv4Writer::create(const MeasurementSetMetadata& metadata, const Visibility
     ZarrArrayInfo direction = numeric_array(field_xds + "/FIELD_PHASE_CENTER_DIRECTION", {count, 2}, {count, 2},
                                             ZarrDtype::Float64, sizeof(double), {"field_name", "sky_dir_label"},
                                             {{"units", "rad"}, {"frame", metadata.fields.direction_frame}}, 0.0);
-    m_writer.create_array(direction);
-    m_writer.write_array(direction, metadata.fields.phase_direction);
+    m_impl->writer.create_array(direction);
+    m_impl->writer.write_array(direction, metadata.fields.phase_direction);
   }
   if (has_values(metadata.fields.reference_direction)) {
     const std::size_t count = metadata.fields.reference_direction.shape()[0];
     ZarrArrayInfo reference = numeric_array(field_xds + "/FIELD_REFERENCE_CENTER_DIRECTION", {count, 2}, {count, 2},
                                             ZarrDtype::Float64, sizeof(double), {"field_name", "sky_dir_label"},
                                             {{"units", "rad"}, {"frame", metadata.fields.direction_frame}}, 0.0);
-    m_writer.create_array(reference);
-    m_writer.write_array(reference, metadata.fields.reference_direction);
+    m_impl->writer.create_array(reference);
+    m_impl->writer.write_array(reference, metadata.fields.reference_direction);
   }
 
-  m_created = true;
+  m_impl->created = true;
 }
 
 void Msv4Writer::write_tile(const VisibilityTile& tile) {
-  if (!m_created) {
+  if (!m_impl->created) {
     throw std::logic_error("Msv4Writer: write_tile called before create");
   }
   if (tile.data.size() == 0) {
     return;
   }
-  const std::vector<std::size_t> data_start = {tile.time_start, tile.baseline_start, 0, 0};
-  m_writer.write_region(m_visibility, data_start, tile.data);
+  const std::vector<std::size_t> data_start = {tile.time_start, tile.baseline_start, tile.frequency_start,
+                                               tile.polarization_start};
+  m_impl->writer.write_region(m_impl->visibility, data_start, tile.data);
   if (tile.flag.size() == tile.data.size()) {
-    m_writer.write_region(m_flag, data_start, tile.flag);
+    m_impl->writer.write_region(m_impl->flag, data_start, tile.flag);
   }
   if (tile.weight.size() == tile.data.size()) {
-    m_writer.write_region(m_weight, data_start, tile.weight);
+    m_impl->writer.write_region(m_impl->weight, data_start, tile.weight);
   }
 
   if (has_values(tile.uvw)) {
     const std::vector<std::size_t> uvw_start = {tile.time_start, tile.baseline_start, 0};
-    m_writer.write_region(m_uvw, uvw_start, tile.uvw);
+    m_impl->writer.write_region(m_impl->uvw, uvw_start, tile.uvw);
   }
   if (has_values(tile.time_centroid)) {
     const std::vector<std::size_t> cell_start = {tile.time_start, tile.baseline_start};
-    m_writer.write_region(m_time_centroid, cell_start, tile.time_centroid);
+    m_impl->writer.write_region(m_impl->time_centroid, cell_start, tile.time_centroid);
   }
   if (has_values(tile.exposure)) {
     const std::vector<std::size_t> cell_start = {tile.time_start, tile.baseline_start};
-    m_writer.write_region(m_effective_integration_time, cell_start, tile.exposure);
+    m_impl->writer.write_region(m_impl->effective_integration_time, cell_start, tile.exposure);
   } else if (has_values(tile.interval)) {
     const std::vector<std::size_t> cell_start = {tile.time_start, tile.baseline_start};
-    m_writer.write_region(m_effective_integration_time, cell_start, tile.interval);
+    m_impl->writer.write_region(m_impl->effective_integration_time, cell_start, tile.interval);
   }
 }
 

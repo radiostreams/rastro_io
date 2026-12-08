@@ -6,11 +6,6 @@
 ## One CTest entry is registered per output format.
 add_executable(rastro_format_roundtrip_test format_roundtrip_test.cpp)
 
-target_include_directories(rastro_format_roundtrip_test
-  PRIVATE
-    ${CMAKE_SOURCE_DIR}/src
-)
-
 target_compile_options(rastro_format_roundtrip_test PRIVATE ${RASTRO_COMMON_FLAGS})
 
 target_link_libraries(rastro_format_roundtrip_test
@@ -18,6 +13,7 @@ target_link_libraries(rastro_format_roundtrip_test
     rastro_msv2
     rastro_msv4
     rastro_uvh5
+    rastro_fmt
 )
 
 target_compile_definitions(rastro_format_roundtrip_test

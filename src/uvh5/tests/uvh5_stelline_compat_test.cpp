@@ -10,7 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <iostream>
+#include <fmt/format.h>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -19,7 +19,7 @@
 
 #include <H5Tpublic.h>
 
-#include "uvh5/uvh5_reader.hpp"
+#include "rastro_io/uvh5/uvh5_reader.hpp"
 
 namespace {
 
@@ -27,7 +27,7 @@ std::int32_t g_failures = 0;
 
 void check(bool condition, const std::string& message) {
   if (!condition) {
-    std::cerr << "FAIL: " << message << "\n";
+    fmt::print(stderr, "FAIL: {}\n", message);
     g_failures = g_failures + 1;
   }
 }
@@ -173,14 +173,14 @@ int main() {
     verify_stelline_style_file(path);
     std::filesystem::remove(path);
   } catch (const std::exception& error) {
-    std::cerr << "FAIL: unexpected exception: " << error.what() << "\n";
+    fmt::print(stderr, "FAIL: unexpected exception: {}\n", error.what());
     g_failures = g_failures + 1;
   }
 
   if (g_failures == 0) {
-    std::cout << "uvh5 stelline compatibility test passed\n";
+    fmt::print("uvh5 stelline compatibility test passed\n");
     return 0;
   }
-  std::cerr << g_failures << " checks failed\n";
+  fmt::print(stderr, "{} checks failed\n", g_failures);
   return 1;
 }

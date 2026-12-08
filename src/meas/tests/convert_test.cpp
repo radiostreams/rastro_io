@@ -5,12 +5,12 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <iostream>
+#include <fmt/format.h>
 #include <string>
 #include <vector>
 
-#include "meas/measurement_set.hpp"
-#include "meas/properties.hpp"
+#include "rastro_io/convert.hpp"
+#include "rastro_io/properties.hpp"
 
 namespace {
 
@@ -18,7 +18,7 @@ std::int32_t g_failures = 0;
 
 void check(bool condition, const std::string& message) {
   if (!condition) {
-    std::cerr << "FAIL: " << message << "\n";
+    fmt::print(stderr, "FAIL: {}\n", message);
     g_failures = g_failures + 1;
   }
 }
@@ -74,19 +74,44 @@ rastro::VisibilityLayout make_layout() {
 }
 
 /// Reader regenerating the synthetic dataset on demand.
-class MemoryReader : public rastro::MeasurementSetReader {
+class MemoryReader {
 public:
   MemoryReader() : m_metadata(make_metadata()), m_layout(make_layout()) {}
 
-  rastro::MeasurementSetKind format() const override { return rastro::MeasurementSetKind::Memory; }
-  const rastro::MeasurementSetMetadata& metadata() const override { return m_metadata; }
-  const rastro::VisibilityLayout& layout() const override { return m_layout; }
+  rastro::MeasurementSetKind format() const { return rastro::MeasurementSetKind::Memory; }
+  const rastro::MeasurementSetMetadata& metadata() const { return m_metadata; }
+  const rastro::VisibilityLayout& layout() const { return m_layout; }
 
-  rastro::VisibilityTile read_tile(std::size_t time_start, std::size_t baseline_start, std::size_t num_times,
-                                   std::size_t num_baselines) const override {
+  template <class TimeSlice = xt::xall_tag, class BaselineSlice = xt::xall_tag, class FrequencySlice = xt::xall_tag,
+            class PolarizationSlice = xt::xall_tag>
+  rastro::VisibilityTile visibilities(TimeSlice time = xt::all(), BaselineSlice baseline = xt::all(),
+                                      FrequencySlice frequency = xt::all(),
+                                      PolarizationSlice polarization = xt::all()) const {
+    const rastro::VisibilityLayout& grid = layout();
+    rastro::VisibilityRegion region;
+    rastro::detail::resolve_dimension(time, grid.num_times, region.time_start, region.num_times);
+    rastro::detail::resolve_dimension(baseline, grid.num_baselines, region.baseline_start, region.num_baselines);
+    rastro::detail::resolve_dimension(frequency, grid.num_channels, region.frequency_start, region.num_channels);
+    rastro::detail::resolve_dimension(polarization, grid.num_correlations, region.polarization_start,
+                                      region.num_correlations);
+    return read_region(region);
+  }
+
+private:
+  rastro::VisibilityTile read_region(const rastro::VisibilityRegion& region) const {
+    const std::size_t time_start = region.time_start;
+    const std::size_t baseline_start = region.baseline_start;
+    const std::size_t num_times = region.num_times;
+    const std::size_t num_baselines = region.num_baselines;
+    const std::size_t freq_start = region.frequency_start;
+    const std::size_t num_freq = region.num_channels;
+    const std::size_t pol_start = region.polarization_start;
+    const std::size_t num_pol = region.num_correlations;
     rastro::VisibilityTile tile;
     tile.time_start = time_start;
     tile.baseline_start = baseline_start;
+    tile.frequency_start = freq_start;
+    tile.polarization_start = pol_start;
     tile.time = xt::xarray<double>::from_shape({num_times, num_baselines});
     tile.uvw = xt::xarray<double>::from_shape({num_times, num_baselines, 3});
     tile.exposure = xt::xarray<double>::from_shape({num_times, num_baselines});
@@ -94,12 +119,26 @@ public:
     tile.time_centroid = xt::xarray<double>::from_shape({num_times, num_baselines});
     tile.scan_number = xt::xarray<std::int32_t>::from_shape({num_times, num_baselines});
     tile.field_id = xt::xarray<std::int32_t>::from_shape({num_times, num_baselines});
-    tile.data = xt::xarray<ComplexSample>::from_shape(
-        {num_times, num_baselines, m_layout.num_channels, m_layout.num_correlations});
-    tile.flag =
-        xt::xarray<bool>::from_shape({num_times, num_baselines, m_layout.num_channels, m_layout.num_correlations});
-    tile.weight =
-        xt::xarray<float>::from_shape({num_times, num_baselines, m_layout.num_channels, m_layout.num_correlations});
+    tile.time_coordinate = xt::xarray<double>::from_shape({num_times});
+    tile.antenna1 = xt::xarray<std::int32_t>::from_shape({num_baselines});
+    tile.antenna2 = xt::xarray<std::int32_t>::from_shape({num_baselines});
+    tile.frequency = xt::xarray<double>::from_shape({num_freq});
+    tile.polarization.assign(m_metadata.polarization.correlation_type.begin() + static_cast<std::ptrdiff_t>(pol_start),
+                             m_metadata.polarization.correlation_type.begin() +
+                                 static_cast<std::ptrdiff_t>(pol_start + num_pol));
+    for (std::size_t t = 0; t < num_times; ++t) {
+      tile.time_coordinate(t) = m_layout.time(time_start + t);
+    }
+    for (std::size_t b = 0; b < num_baselines; ++b) {
+      tile.antenna1(b) = m_layout.baseline_antenna1(baseline_start + b);
+      tile.antenna2(b) = m_layout.baseline_antenna2(baseline_start + b);
+    }
+    for (std::size_t c = 0; c < num_freq; ++c) {
+      tile.frequency(c) = m_metadata.spectral_window.frequency(freq_start + c);
+    }
+    tile.data = xt::xarray<ComplexSample>::from_shape({num_times, num_baselines, num_freq, num_pol});
+    tile.flag = xt::xarray<bool>::from_shape({num_times, num_baselines, num_freq, num_pol});
+    tile.weight = xt::xarray<float>::from_shape({num_times, num_baselines, num_freq, num_pol});
     for (std::size_t t = 0; t < num_times; ++t) {
       for (std::size_t b = 0; b < num_baselines; ++b) {
         const std::size_t gt = time_start + t;
@@ -113,11 +152,13 @@ public:
         tile.uvw(t, b, 2) = static_cast<double>(gt + gb);
         tile.scan_number(t, b) = 3;
         tile.field_id(t, b) = 0;
-        for (std::size_t c = 0; c < m_layout.num_channels; ++c) {
-          for (std::size_t p = 0; p < m_layout.num_correlations; ++p) {
-            tile.data(t, b, c, p) = sample_value(gt, gb, c, p);
-            tile.flag(t, b, c, p) = ((gt + gb + c + p) % 3) == 0;
-            tile.weight(t, b, c, p) = static_cast<float>(gt + gb + c + p) + 0.5F;
+        for (std::size_t c = 0; c < num_freq; ++c) {
+          for (std::size_t p = 0; p < num_pol; ++p) {
+            const std::size_t gc = freq_start + c;
+            const std::size_t gp = pol_start + p;
+            tile.data(t, b, c, p) = sample_value(gt, gb, gc, gp);
+            tile.flag(t, b, c, p) = ((gt + gb + gc + gp) % 3) == 0;
+            tile.weight(t, b, c, p) = static_cast<float>(gt + gb + gc + gp) + 0.5F;
           }
         }
       }
@@ -131,9 +172,9 @@ private:
 };
 
 /// Writer accumulating the tiles in memory for later comparison.
-class MemoryWriter : public rastro::MeasurementSetWriter {
+class MemoryWriter {
 public:
-  void create(const rastro::MeasurementSetMetadata& metadata, const rastro::VisibilityLayout& layout) override {
+  void create(const rastro::MeasurementSetMetadata& metadata, const rastro::VisibilityLayout& layout) {
     m_metadata = metadata;
     m_layout = layout;
     m_data = xt::xarray<ComplexSample>::from_shape(
@@ -147,7 +188,7 @@ public:
     m_tile_count = 0;
   }
 
-  void write_tile(const rastro::VisibilityTile& tile) override {
+  void write_tile(const rastro::VisibilityTile& tile) {
     m_tile_count = m_tile_count + 1;
     const std::size_t nt = tile.data.shape()[0];
     const std::size_t nb = tile.data.shape()[1];
@@ -172,7 +213,7 @@ public:
     }
   }
 
-  void finalize() override { m_finalized = true; }
+  void finalize() { m_finalized = true; }
 
   std::size_t tile_count() const { return m_tile_count; }
   bool finalized() const { return m_finalized; }
@@ -240,16 +281,51 @@ void test_single_tile() {
   check(writer.finalized(), "single tile writer finalized");
 }
 
+/// The xarray-compatible `visibilities` API must return only the requested
+/// sub-region, with matching dimension coordinates.
+void test_sub_regions() {
+  MemoryReader reader;
+  const rastro::VisibilityTile tile =
+      reader.visibilities(xt::range(static_cast<std::size_t>(1), static_cast<std::size_t>(4)),
+                          xt::range(static_cast<std::size_t>(1), static_cast<std::size_t>(3)),
+                          xt::range(static_cast<std::size_t>(1), static_cast<std::size_t>(3)),
+                          xt::range(static_cast<std::size_t>(0), static_cast<std::size_t>(1)));
+  check(tile.data.shape()[0] == 3 && tile.data.shape()[1] == 2 && tile.data.shape()[2] == 2 &&
+            tile.data.shape()[3] == 1,
+        "sub-region visibility shape");
+  check(tile.frequency.shape()[0] == 2, "sub-region frequency coordinate");
+  check(tile.polarization.size() == 1, "sub-region polarization coordinate");
+  check(tile.time_start == 1 && tile.baseline_start == 1 && tile.frequency_start == 1 && tile.polarization_start == 0,
+        "sub-region grid origin");
+  check(tile.frequency(0) == reader.metadata().spectral_window.frequency(1), "sub-region frequency values");
+  check(tile.antenna1(0) == 0 && tile.antenna2(0) == 2, "sub-region baseline coordinate");
+  for (std::size_t t = 0; t < 3; ++t) {
+    for (std::size_t b = 0; b < 2; ++b) {
+      for (std::size_t c = 0; c < 2; ++c) {
+        const ComplexSample expected = sample_value(t + 1, b + 1, c + 1, 0);
+        check(tile.data(t, b, c, 0) == expected, "sub-region visibility sample");
+      }
+    }
+  }
+
+  // The default argument is `xt::all()`: the whole grid is returned.
+  const rastro::VisibilityTile full = reader.visibilities();
+  check(full.data.shape()[0] == 7 && full.data.shape()[1] == 5 && full.data.shape()[2] == 3 &&
+            full.data.shape()[3] == 2,
+        "default range returns the full grid");
+}
+
 } // namespace
 
 int main() {
   test_conversion();
   test_single_tile();
+  test_sub_regions();
 
   if (g_failures == 0) {
-    std::cout << "convert test passed\n";
+    fmt::print("convert test passed\n");
     return 0;
   }
-  std::cerr << g_failures << " checks failed\n";
+  fmt::print(stderr, "{} checks failed\n", g_failures);
   return 1;
 }

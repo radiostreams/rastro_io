@@ -35,8 +35,18 @@ Nix/CMake build environment and the first `rastro` subcommands:
 - HDF5
 - [HighFive](https://github.com/BlueBrain/HighFive)
 - [cxxopts](https://github.com/jarro2783/cxxopts)
+- [xtensor](https://github.com/xtensor-stack/xtensor), [xtensor-io](https://github.com/xtensor-stack/xtensor-io) and
+  [xtl](https://github.com/xtensor-stack/xtl)
+- [tl-expected](https://github.com/TartanLlama/expected)
+- [fmt](https://github.com/fmtlib/fmt)
 
-All of them are provided by the Nix environment (see below).
+All of them are provided by the Nix environment (see below). Following
+[`misc/PACKAGING_GUIDELINES.md`](./misc/PACKAGING_GUIDELINES.md), dependencies
+that appear in the public API (xtensor, xtl, xtensor-io, tl-expected) resolve as
+external dependencies by default, found through `pkg-config` / `find_package`.
+Passing `-DRASTRO_IO_EXTERNAL_XTENSOR=OFF`, `-DRASTRO_IO_EXTERNAL_XTENSOR_IO=OFF`,
+`-DRASTRO_IO_EXTERNAL_XTL=OFF` or `-DRASTRO_IO_EXTERNAL_TL_EXPECTED=OFF` falls
+back to fetching the pinned upstream sources with CMake `FetchContent`.
 
 ## Building
 
@@ -49,11 +59,17 @@ cmake --build build
 ./build/src/cli/rastro help
 ```
 
-A legacy `nix-shell` environment is also available:
+The package can also be built directly, without creating a shell first:
 
 ```bash
-nix-shell
+nix build .#rastro_io
+./result/bin/rastro help
 ```
+
+The Nix expressions follow [`misc/PACKAGING_GUIDELINES.md`](./misc/PACKAGING_GUIDELINES.md):
+[`dependencies.nix`](./dependencies.nix) pins the dependencies,
+[`package.nix`](./package.nix) is the build recipe, and [`default.nix`](./default.nix)
+and [`flake.nix`](./flake.nix) are the non-flake and flake entry points.
 
 ### Without Nix
 
@@ -108,6 +124,71 @@ and MSv2 ⇄ UVH5 validation and imaging results on the SKA-Low dataset.
 Because only the main-table metadata and the small subtables are read, the
 command completes in well under a second with a constant, small memory
 footprint, independently of the file size.
+
+### Library API
+
+The public headers live under `include/rastro_io/`; private implementation
+details stay next to their sources under `src/`. The simplest entry point is
+the umbrella header `dataset.hpp`, which brings in the reader/writer variants,
+the free functions and the conversion engine:
+
+```cpp
+#include "rastro_io/dataset.hpp"
+```
+
+`open_dataset(path)` detects the on-disk format and returns
+`tl::expected<MeasurementSetReader, MeasurementSetError>`, where
+`MeasurementSetReader` is a `std::variant<Msv2Reader, Msv4Reader, Uvh5Reader>`.
+The free functions `format`, `metadata`, `layout` and `visibilities` dispatch on
+the active alternative, so no virtual base class is involved:
+
+```cpp
+auto dataset = rastro::open_dataset("observation.ms");
+if (!dataset) {
+  fmt::print(stderr, "error: {}\n", rastro::to_string(dataset.error()));
+  return 1;
+}
+
+const rastro::MeasurementSetMetadata& metadata = rastro::metadata(*dataset);
+const rastro::VisibilityLayout& layout = rastro::layout(*dataset);
+
+const rastro::VisibilityTile tile =
+    rastro::visibilities(*dataset,
+                         xt::range(0, 10),   // time
+                         xt::all(),          // baseline
+                         xt::range(0, 64),   // frequency
+                         xt::all());         // polarization
+```
+
+Each slice is an `xt::range(start, stop)` or `xt::all()` (the default); the
+tile carries the requested `data`, `flag`, `weight` and `sigma` data variables
+along with the matching `time_coordinate`, `frequency` and `polarization`
+dimension coordinates (and `antenna1`/`antenna2` for the baseline axis).
+
+A concrete per-format reader (e.g. `Msv2Reader`) exposes the same members
+directly (`reader.visibilities(...)`, `reader.metadata()`, ...) for callers that
+already know the format. `convert_measurement_set(reader, writer, options,
+progress)` streams a dataset tile by tile between any two formats.
+
+### Examples
+
+The [`examples/`](./examples) directory contains two small, self-contained
+programs that are built with the project and exercised by the test suite:
+
+- [`examples/inspect.cpp`](./examples/inspect.cpp) — open a dataset with
+  `open_dataset`, print its metadata and read one integration.
+- [`examples/convert.cpp`](./examples/convert.cpp) — stream a dataset to another
+  format with `convert_measurement_set` and a progress callback.
+
+They are built by default and can be run on the committed test data:
+
+```bash
+cmake --build build
+./build/examples/rastro_example_inspect test_data/ska_low_visibility_subset.ms
+./build/examples/rastro_example_convert test_data/ska_low_visibility_subset.ms /tmp/out.uvh5 uvh5
+```
+
+Both are also registered as CTest entries (`ctest --test-dir build -R rastro_example`).
 
 ## Tests
 
